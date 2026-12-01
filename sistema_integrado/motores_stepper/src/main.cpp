@@ -80,9 +80,10 @@ bool switchPressed() {
   return digitalRead(SWITCH_PIN) == LOW;
 }
 
-// Ejecuta un medio paso individual
+// Ejecuta un medio paso individual respetando inversión de giro físico
 void doOneHalfStep(int dir, unsigned int delayMicros) {
-  if (dir > 0) {
+  int effectiveDir = invertDir ? -dir : dir;
+  if (effectiveDir > 0) {
     stepIndex = (stepIndex + 1) & 0x07;
   } else {
     stepIndex = (stepIndex + 7) & 0x07; // (stepIndex - 1) mod 8
@@ -94,11 +95,15 @@ void doOneHalfStep(int dir, unsigned int delayMicros) {
 // Ejecuta N pasos completos (cada paso son 2 medios pasos) con rampa de aceleración
 void stepMotorHalf(int steps) {
   if (steps == 0) return;
-  int baseDir = (steps > 0) ? 1 : -1;
-  int dir = invertDir ? -baseDir : baseDir;
+  int dir = (steps > 0) ? 1 : -1;
   int totalHalfSteps = abs(steps) * 2;
 
   for (int i = 0; i < totalHalfSteps; i++) {
+    // Si llega una orden de freno (' ') por Serial a mitad de un paneo largo, frenar chasis al instante
+    if (Serial.available() && Serial.peek() == ' ') {
+      Serial.read();
+      procesarComando(' ');
+    }
     // Rampa suave de arranque: los primeros medios pasos arrancan lento para no perder pasos
     unsigned int d = 1400; // ~1400 µs por medio paso (~10 RPM, torque masivo)
     if (i < 8) {
@@ -111,6 +116,7 @@ void stepMotorHalf(int steps) {
 }
 
 void goHome() {
+  procesarComando(' '); // Asegurar que el chasis esté detenido durante el homing
   Serial.println(F("Homing: calibrando camara al frente (switch 90 deg)..."));
 
   // Si ya arranca presionado en el centro

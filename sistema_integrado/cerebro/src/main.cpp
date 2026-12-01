@@ -46,11 +46,16 @@ void leer_entorno() {
   lineaDerecha   = digitalRead(linePinDer);
 }
 
-// Envío de telemetría a Raspberry Pi cada 50 ms (20 Hz)
-void transmitirTelemetria() {
-  static unsigned long ultimaTransmision = 0;
-  if (millis() - ultimaTransmision >= 50) {
-    ultimaTransmision = millis();
+// Envío de telemetría a Raspberry Pi cada 40 ms (25 Hz)
+// Se mide el ultrasonido al mismo ritmo (40 ms) para evitar rebote acústico (crosstalk)
+// ya que el HC-SR04 requiere mínimo ~30-50 ms entre disparos para disipar ecos secundarios.
+void actualizarSensoresYTelemetria() {
+  static unsigned long ultimaActualizacion = 0;
+  if (millis() - ultimaActualizacion >= 40) {
+    ultimaActualizacion = millis();
+
+    medir_distancias();
+    leer_entorno();
 
     // Formato de telemetría: TLM:<distancia_cm>,<izq>,<cen>,<der>
     Serial.print(F("TLM:"));
@@ -75,7 +80,5 @@ void setup() {
 }
 
 void loop() {
-  medir_distancias();
-  leer_entorno();
-  transmitirTelemetria();
+  actualizarSensoresYTelemetria();
 }
