@@ -43,12 +43,82 @@ bool invertDir    = false;
 
 String inputBuffer = "";
 
+// ── CONFIGURACIÓN PWM EMULADO POR TIMER2 (Pines 2..9) ──
+const uint8_t VELOCIDAD_NORMAL = 153; // 60% de 255 (equivale a 19/32 ≈ 59.4% en Timer2)
+
+volatile uint8_t pwmMaskD = 0; // Bits 2..7 -> Pines 2..7 (no toca TX/RX 0..1)
+volatile uint8_t pwmMaskB = 0; // Bits 0..1 -> Pines 8..9 (no toca Stepper 10..13)
+volatile uint8_t pwmDuty  = 19; // 0..32 (0 = apagado, 32 = 100% continuo)
+volatile uint8_t pwmTick  = 0;
+
+void configurarTimer2PWM() {
+  noInterrupts();
+  TCCR2A = (1 << WGM21);  // Modo CTC
+  TCCR2B = (1 << CS22);   // Prescaler 64 -> 250 kHz
+  OCR2A  = 15;            // 250 kHz / 16 = 15.625 kHz (64 us/tick, 32 ticks = ~488 Hz)
+  TIMSK2 = (1 << OCIE2A); // Habilitar interrupción por comparación
+  interrupts();
+}
+
+ISR(TIMER2_COMPA_vect) {
+  pwmTick = (pwmTick + 1) & 0x1F; // Ciclo de 32 ticks (0..31)
+  if (pwmTick == 0) {
+    if (pwmDuty > 0) {
+      PORTD = (PORTD & 0x03) | (pwmMaskD & 0xFC);
+      PORTB = (PORTB & 0xFC) | (pwmMaskB & 0x03);
+    } else {
+      PORTD &= 0x03;
+      PORTB &= 0xFC;
+    }
+  } else if (pwmTick == pwmDuty) {
+    PORTD &= 0x03; // Apagar pines 2..7 sin alterar Serial (0..1)
+    PORTB &= 0xFC; // Apagar pines 8..9 sin alterar Stepper (10..13)
+  }
+}
+
+void setVelocidadPWM(int vel255) {
+  vel255 = constrain(vel255, 0, 255);
+  uint8_t nuevoDuty = (vel255 == 0) ? 0 : (uint8_t)((vel255 * 32 + 127) / 255);
+  if (vel255 > 0 && nuevoDuty == 0) {
+    nuevoDuty = 1;
+  }
+  noInterrupts();
+  pwmDuty = nuevoDuty;
+  if (pwmDuty == 0) {
+    PORTD &= 0x03;
+    PORTB &= 0xFC;
+  }
+  interrupts();
+  Serial.print(F("VEL:"));
+  Serial.print(vel255);
+  Serial.print(F(" (PWM "));
+  Serial.print((nuevoDuty * 100) / 32);
+  Serial.println(F("%)"));
+}
+
 // ── FUNCIONES DE MOTORES DC ──
 void actualizarMotores(bool m1a, bool m1b, bool m2a, bool m2b, bool m3a, bool m3b, bool m4a, bool m4b) {
-  digitalWrite(M1_A, m1a); digitalWrite(M1_B, m1b);
-  digitalWrite(M2_A, m2a); digitalWrite(M2_B, m2b);
-  digitalWrite(M3_A, m3a); digitalWrite(M3_B, m3b);
-  digitalWrite(M4_A, m4a); digitalWrite(M4_B, m4b);
+  uint8_t maskD = 0;
+  uint8_t maskB = 0;
+
+  if (m1a) maskD |= (1 << M1_A);
+  if (m1b) maskD |= (1 << M1_B);
+  if (m3a) maskD |= (1 << M3_A);
+  if (m3b) maskD |= (1 << M3_B);
+  if (m2a) maskD |= (1 << M2_A);
+  if (m2b) maskD |= (1 << M2_B);
+  if (m4a) maskB |= (1 << (M4_A - 8));
+  if (m4b) maskB |= (1 << (M4_B - 8));
+
+  noInterrupts();
+  pwmMaskD = maskD;
+  pwmMaskB = maskB;
+  if (maskD == 0 && maskB == 0) {
+    // Frenado inmediato sin esperar al siguiente ciclo PWM
+    PORTD &= 0x03;
+    PORTB &= 0xFC;
+  }
+  interrupts();
 }
 
 void procesarComando(char tecla) {
@@ -216,7 +286,7 @@ void trackStep(int steps) {
 }
 
 // ── DESPACHO DE COMANDOS SIMPLES ──
-bool trackingMode = false;
+char numericCmd = 0; // 0 = ninguno, 'T' = tracking stepper, 'V' = velocidad PWM (0..255)
 
 void ejecutarComandoSimple(char c) {
   switch (toupper(c)) {
@@ -317,7 +387,12 @@ void setup() {
   Serial.begin(9600); // UART Hardware hacia Raspberry Pi (USB)
 
   const int pinesMotores[] = {M1_A, M1_B, M2_A, M2_B, M3_A, M3_B, M4_A, M4_B};
-  for (int i = 0; i < 8; i++) pinMode(pinesMotores[i], OUTPUT);
+  for (int i = 0; i < 8; i++) {
+    pinMode(pinesMotores[i], OUTPUT);
+    digitalWrite(pinesMotores[i], LOW);
+  }
+  setVelocidadPWM(VELOCIDAD_NORMAL);
+  configurarTimer2PWM();
 
   pinMode(SWITCH_PIN, INPUT_PULLUP);
   pinMode(PIN_IN1, OUTPUT);
@@ -344,21 +419,26 @@ void loop() {
   while (Serial.available()) {
     char c = Serial.read();
 
-    if (trackingMode) {
+    if (numericCmd != 0) {
       if (c == '\n' || c == '\r') {
         if (inputBuffer.length() > 0) {
-          trackStep(inputBuffer.toInt());
+          if (numericCmd == 'T') {
+            trackStep(inputBuffer.toInt());
+          } else if (numericCmd == 'V') {
+            setVelocidadPWM(inputBuffer.toInt());
+          }
           inputBuffer = "";
         }
-        trackingMode = false;
+        numericCmd = 0;
       } else {
         inputBuffer += c;
       }
       continue;
     }
 
-    if (toupper(c) == 'T') {
-      trackingMode = true;
+    char upperC = toupper(c);
+    if (upperC == 'T' || upperC == 'V') {
+      numericCmd = upperC;
       inputBuffer = "";
       continue;
     }

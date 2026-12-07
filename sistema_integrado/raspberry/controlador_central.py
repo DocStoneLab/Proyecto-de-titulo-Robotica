@@ -174,6 +174,7 @@ ultimo_comando_chasis   = ' '
 ultimo_cmd_enviado_ser  = None
 t_ultimo_envio_motor    = 0.0
 control_manual_activo   = False     # Permite mover con W/A/S/D en REPOSO sin ser pisado por el lazo
+velocidad_pwm_pct       = 60        # Velocidad PWM sincronizada con VELOCIDAD_NORMAL (60%) en Arduino Motores
 t_fin_pulso_giro        = 0.0       # Timestamp en que debe terminar el pulso corto de giro en alineación
 ultimo_comando_stepper  = "Centrado (0)"
 pos_stepper_actual      = 0
@@ -443,7 +444,7 @@ def enviar_motor(cmd, forzar=False):
                     alerta_motores_mostrada = True
 
 def enviar_comando_aux_motores(cmd):
-    """Envía comandos de diagnóstico/configuración ('K', 'Z', 'I', 'H', 'Q') sin alterar el estado del chasis."""
+    """Envía comandos de diagnóstico/configuración ('K', 'Z', 'I', 'H', 'Q', 'V...') sin alterar el estado del chasis."""
     global alerta_motores_mostrada
     with lock_motores:
         if ser_motores and ser_motores.is_open:
@@ -454,6 +455,14 @@ def enviar_comando_aux_motores(cmd):
             except Exception:
                 if not alerta_motores_mostrada:
                     alerta_motores_mostrada = True
+
+def ajustar_velocidad_pwm(nuevo_pct):
+    """Ajusta la velocidad PWM en Arduino Motores (20% a 100%) enviando V<0..255>."""
+    global velocidad_pwm_pct
+    velocidad_pwm_pct = max(20, min(100, int(nuevo_pct)))
+    val_255 = int(round(velocidad_pwm_pct * 255 / 100))
+    enviar_comando_aux_motores(f"V{val_255}")
+    log_evento(f"⚡ Velocidad PWM: {velocidad_pwm_pct}% (V{val_255})")
 
 def girar_chasis_pulso(direccion, duracion_s=DURACION_PULSO_GIRO_S):
     """
@@ -602,6 +611,8 @@ def hilo_lectura_motores():
                             estado_switch_hardware = "LIBRE"
                     elif "INVERT:" in linea:
                         log_evento(f"Stepper giro invertido: {linea}")
+                    elif "VEL:" in linea:
+                        log_evento(f"⚡ Arduino {linea}")
                     elif any(k in linea for k in ["Homing", "Switch", "calibrado", "reestablecida", "centro"]):
                         log_evento(f"Stepper: {linea[:35]}")
 
@@ -836,24 +847,36 @@ def hilo_teclado():
                 ultimo_evento_teclado = "Freno general (REPOSO)"
                 renderizar_dashboard()
             elif cmd in ['w', 'up']:
+                estado_actual = EstadoSistema.REPOSO
                 control_manual_activo = True
                 enviar_motor('w', forzar=True)
-                ultimo_evento_teclado = "Avanzar chasis manual (w)"
+                ultimo_evento_teclado = f"Avanzar chasis manual (w, {velocidad_pwm_pct}%)"
                 renderizar_dashboard()
             elif cmd in ['s', 'down']:
+                estado_actual = EstadoSistema.REPOSO
                 control_manual_activo = True
                 enviar_motor('s', forzar=True)
-                ultimo_evento_teclado = "Retroceder chasis manual (s)"
+                ultimo_evento_teclado = f"Retroceder chasis manual (s, {velocidad_pwm_pct}%)"
                 renderizar_dashboard()
             elif cmd == 'a':
+                estado_actual = EstadoSistema.REPOSO
                 control_manual_activo = True
                 enviar_motor('a', forzar=True)
-                ultimo_evento_teclado = "Giro izquierda chasis manual (a)"
+                ultimo_evento_teclado = f"Giro izquierda chasis manual (a, {velocidad_pwm_pct}%)"
                 renderizar_dashboard()
             elif cmd == 'd':
+                estado_actual = EstadoSistema.REPOSO
                 control_manual_activo = True
                 enviar_motor('d', forzar=True)
-                ultimo_evento_teclado = "Giro derecha chasis manual (d)"
+                ultimo_evento_teclado = f"Giro derecha chasis manual (d, {velocidad_pwm_pct}%)"
+                renderizar_dashboard()
+            elif cmd in ['+', '=']:
+                ajustar_velocidad_pwm(velocidad_pwm_pct + 10)
+                ultimo_evento_teclado = f"Subir velocidad PWM ({velocidad_pwm_pct}%)"
+                renderizar_dashboard()
+            elif cmd == '-':
+                ajustar_velocidad_pwm(velocidad_pwm_pct - 10)
+                ultimo_evento_teclado = f"Bajar velocidad PWM ({velocidad_pwm_pct}%)"
                 renderizar_dashboard()
             elif cmd == 'k':
                 enviar_comando_aux_motores('K')
@@ -1085,7 +1108,7 @@ def renderizar_dashboard():
         div,
         make_box_row(f"📡 SENSORES LÍNEA : {linea_str}"),
         make_box_row(f"📏 ULTRASONIDO    : {dist_str}"),
-        make_box_row(f"⚙️ MOTORES CHASIS : {motor_desc}"),
+        make_box_row(f"⚙️ MOTORES CHASIS : {motor_desc} | Vel PWM: {velocidad_pwm_pct}%"),
         make_box_row(f"🎥 CÁMARA (PAN)   : {stepper_str}"),
         make_box_row(f"🎯 VISIÓN YOLO    : {vision_str}"),
         make_box_row(f"🎤 VOZ ESCUCHADA  : {ultima_voz_escuchada}"),
@@ -1094,8 +1117,8 @@ def renderizar_dashboard():
         make_box_row(f"📢 ESTADO / EVENTO: {ultimo_evento_sistema}"),
         div,
         make_box_row("⌨️ TECLAS DIRECTAS (Sin presionar Enter):"),
-        make_box_row("   [j / ◄] Cámara Izq  | [l / ►] Cámara Der | [h] Centrar | [z] Test LEDs"),
-        make_box_row("   [b] Buscar Mochila  | [r] Volver a Pista | [ESPACIO] Frenar | [q] Salir"),
+        make_box_row("   [w/a/s/d] Mover Chasis | [+/-] Vel PWM | [ESPACIO] Frenar | [q] Salir"),
+        make_box_row("   [j/◄] Cám Izq | [l/►] Cám Der | [h] Centrar | [b] Buscar | [r] Volver"),
         bot
     ]
 
