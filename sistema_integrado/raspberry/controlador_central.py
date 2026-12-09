@@ -102,7 +102,7 @@ except Exception:
 # ==========================================
 # CONFIGURACIÓN GENERAL
 # ==========================================
-CANDIDATOS_IP_YOLO = ['192.168.100.13', '192.168.100.89', '100.64.158.87']
+CANDIDATOS_IP_YOLO = ['192.168.100.13', '192.168.100.89', '100.64.158.87', '10.122.232.242', '100.72.76.0']
 SERVER_URL = f'http://{CANDIDATOS_IP_YOLO[0]}:5000/detect'
 
 PUERTO_SENSORES = '/dev/ttyACM0'  # Arduino Sensores (Línea + Ultrasonido)
@@ -111,14 +111,81 @@ BAUD_SENSORES   = 115200
 PUERTO_MOTORES  = '/dev/ttyUSB0'  # Arduino Motores + Stepper Cámara
 BAUD_MOTORES    = 9600
 
-CLASE_OBJETIVO          = 'mochila'
+# Corrección de cableado: True si al enviar 'd' el robot gira a la IZQUIERDA (y 'a' a la derecha).
+# Se aplica en un solo lugar (enviar_motor), así teclas, escaneo, centrado y retorno quedan correctos.
+INVERTIR_GIRO_CHASIS    = True
+# True si los sensores de línea IZQ y DER están intercambiados (el seguidor de línea gira al lado equivocado)
+INVERTIR_SENSORES_LINEA = False
+# Polaridad de cada sensor de línea. El script espera 1 = "veo la cinta".
+# HW-201 (laterales, módulo de obstáculos) suele dar LOW al ver una superficie que refleja,
+# y el HW-511 (central, TCRT5000) puede venir con la lógica contraria según el fabricante.
+# Pon True en el sensor cuyo cuadro del panel se encienda FUERA de la cinta en vez de sobre ella.
+INVERTIR_LOGICA_IZQ     = False
+INVERTIR_LOGICA_CEN     = False
+INVERTIR_LOGICA_DER     = False
+TIEMPO_MAX_SIN_LINEA_S  = 2.0       # Seguidor de línea: si no ve la cinta más que esto, se detiene (REPOSO)
+
+# Etiquetas que cuentan como objetivo (deben coincidir con model.names del servidor YOLO).
+# yolo11n_bastones_v2.pt -> 'white_cane' | yolo11n.pt (COCO) -> 'backpack'
+CLASES_OBJETIVO         = ['white_cane', 'mochila', 'backpack']
 ANCHO_IMAGEN            = 640
 CENTRO_X_OBJETIVO       = 320
 MARGEN_CENTRO_PX        = 35        # Tolerancia en px para considerar centrada la mochila en cámara
 MARGEN_ALINEACION_PASOS = 25        # Tolerancia en pasos (~4.4°) para considerar alineado el chasis con la cámara
-DISTANCIA_OBJETIVO_CM   = 15        # Distancia en cm para detenerse ante el objetivo
-DURACION_PULSO_GIRO_S   = 0.09      # Duración de cada pulso de giro del chasis al alinear con YOLO
+DISTANCIA_OBJETIVO_CM   = 20        # Distancia en cm para detenerse ante el objetivo
+DURACION_PULSO_GIRO_S   = 0.09      # Duración MÁXIMA de cada pulso de giro del chasis al alinear con YOLO
 TIEMPO_PERDIDA_OBJETIVO = 4.5       # Segundos sin ver la mochila antes de retomar seguimiento de pista
+
+# --- Suavizado de movimiento y video (ajustables) ---
+VEL_GIRO_PCT              = 50      # PWM usado en giros 'a'/'d' (el avance 'w'/'s' usa velocidad_pwm_pct)
+DURACION_PULSO_MIN_S      = 0.04    # Pulso de giro más corto (cuando la mochila ya está casi centrada)
+ASENTAMIENTO_S            = 0.12    # Espera tras un movimiento antes de confiar en un frame nuevo
+VEL_STEPPER_PASOS_S       = 400     # Velocidad aprox. del 28BYJ-48 (pasos/s) para saber cuándo terminó de moverse
+PASOS_CAMARA_POR_SEG_GIRO = 110     # Pasos de cámara equivalentes a 1 s de giro del chasis a VEL_GIRO_PCT (CALIBRAR)
+ANCHO_ENVIO_YOLO          = 640     # Ancho de la imagen enviada al servidor (640 = resolución completa, 320 = más FPS)
+CALIDAD_JPEG_ENVIO        = 85      # Calidad JPEG enviada al servidor (70 = más liviano, 90 = más nítido)
+INTERVALO_BARRIDO_S       = 0.06    # Cada cuánto avanza el barrido de cámara (pasos chicos y frecuentes = más suave)
+
+# --- Búsqueda "mirar y luego girar" (ESCANEO) ---
+MODO_BUSQUEDA       = 'escaneo'     # 'escaneo' = barrer cámara y girar en el lugar | 'pista' = seguir la línea con barrido
+POSICIONES_ESCANEO  = [-340, -230, -115, 0, 115, 230, 340]  # Paradas de la cámara en pasos (±60°, ~20° entre paradas)
+ESPERA_MAX_POSICION = 1.5           # s máximos en cada parada si YOLO no responde
+GIRO_ESCANEO_DIR    = 'd'           # Hacia dónde gira el chasis entre barridos
+# --- Cámara fija ---
+CAMARA_FIJA         = True          # True: el script NUNCA mueve el stepper de la cámara (se centra a mano).
+                                    # La búsqueda y el centrado se hacen solo girando el chasis.
+GIRO_ESCANEO_S      = 0.35          # Duración del giro del chasis entre miradas (CALIBRAR: ~30-40° con cámara fija)
+PAUSA_TRAS_GIRO_S   = 0.6           # Espera tras el giro para que el chasis se detenga por completo
+PAUSA_EN_POSICION_S = 0.6           # Tiempo mínimo que la cámara se queda quieta en cada parada
+
+# --- Confirmación de detección durante el ESCANEO ---
+TIEMPO_CONFIRMACION_S  = 1.0        # La mochila debe verse durante al menos este tiempo...
+DETECCIONES_MINIMAS    = 3          # ...y en al menos esta cantidad de frames (tomados con todo quieto)
+HUECO_MAX_DETECCION_S  = 0.8        # Si pasa más que esto sin verla, la confirmación vuelve a cero
+ESPERA_TRAS_PERDIDA_S  = 1.5        # Tras una detección dudosa, esperar esto antes de seguir escaneando
+ACCION_AL_CONFIRMAR    = 'acercarse'  # 'centrar' = quedar de frente al objeto y detenerse
+                                    # 'acercarse' = quedar de frente y luego avanzar recto (solo ultrasonido)
+                                    #               hasta DISTANCIA_OBJETIVO_CM
+                                    # 'detenerse' = quedarse quieto apenas lo confirma (sin centrar)
+
+# --- Avance final por ultrasonido (sin YOLO) ---
+VEL_APROXIMACION_PCT   = 45         # PWM al avanzar hacia el objeto (el avance normal usa velocidad_pwm_pct)
+VEL_APROX_LENTA_PCT    = 35         # PWM en el último tramo, cerca del objeto
+ZONA_LENTA_CM          = 50         # Bajo esta distancia se usa VEL_APROX_LENTA_PCT
+TIEMPO_MAX_AVANCE_S    = 20.0       # Seguridad: si no llega a DISTANCIA_OBJETIVO_CM en este tiempo, se detiene
+TIEMPO_MAX_SIN_TLM_S   = 0.5        # Si el ultrasonido deja de enviar datos más que esto, frena hasta que vuelvan
+
+# --- Centrado: cámara al frente y el robot gira de a pasos hasta tener el objeto al centro ---
+PASO_GIRO_S            = 0.20     # Duración de cada paso de giro cuando el objeto está lejos del centro
+PASO_GIRO_SIN_VER_S    = 0.35     # Paso más largo mientras el objeto aún no entra en la imagen
+PASO_GIRO_FINO_S       = 0.12     # Duración del paso cuando el objeto ya está cerca del centro
+PASO_GIRO_MINIMO_S     = 0.08     # Pulso más corto permitido (bajo esto los motores no alcanzan a arrancar)
+UMBRAL_FINO_PX         = 100      # Bajo este error (px) se usan pasos finos
+MARGEN_CENTRO_FINAL_PX = 30       # Error máximo (px) para considerar el objeto centrado
+FRAMES_CENTRADO_OK     = 2        # Frames seguidos centrados para darlo por terminado
+TIEMPO_SIN_VER_MAX_S   = 15.0     # Girando sin ver el objeto más que esto -> volver a buscar
+TIEMPO_MAX_CENTRADO_S  = 30.0     # Si no logra centrar en este tiempo, vuelve a REPOSO
+MAX_GIROS_ESCANEO   = 14            # Tras esta cantidad de giros sin encontrarla, vuelve a REPOSO (~1 vuelta completa)
 
 TRIGGER_VOZ_BUSCAR = [
     "donde esta la mochila",
@@ -152,6 +219,10 @@ TRIGGER_VOZ_PARAR = [
 # ==========================================
 class EstadoSistema:
     REPOSO               = "REPOSO"
+    ESCANEO              = "ESCANEO"
+    CENTRANDO            = "CENTRANDO"
+    CENTRADO             = "CENTRADO"
+    AVANZANDO_ULTRASONIDO = "AVANZANDO_ULTRASONIDO"
     SEGUIR_PISTA         = "SEGUIR_PISTA"
     ALINEANDO_MOCHILA    = "ALINEANDO_MOCHILA"
     AVANZANDO_A_MOCHILA  = "AVANZANDO_A_MOCHILA"
@@ -166,6 +237,7 @@ historial_distancias = collections.deque(maxlen=5)
 linea_izq            = 0
 linea_cen            = 0
 linea_der            = 0
+t_sin_linea_desde    = 0.0          # Desde cuándo los 3 sensores no ven la cinta
 ultima_dir_linea     = 'w'          # Memoria del último lado de línea visto ('a' o 'd') para curvas
 
 # Variables para interfaz en vivo (Dashboard)
@@ -176,13 +248,13 @@ t_ultimo_envio_motor    = 0.0
 control_manual_activo   = False     # Permite mover con W/A/S/D en REPOSO sin ser pisado por el lazo
 velocidad_pwm_pct       = 60        # Velocidad PWM sincronizada con VELOCIDAD_NORMAL (60%) en Arduino Motores
 t_fin_pulso_giro        = 0.0       # Timestamp en que debe terminar el pulso corto de giro en alineación
-ultimo_comando_stepper  = "Centrado (0)"
+ultimo_comando_stepper  = "Centrado (0)" if not CAMARA_FIJA else "FIJA (movimiento desactivado en el script)"
 pos_stepper_actual      = 0
 LIMITE_PAN_PASOS        = 450
 estado_switch_hardware  = "Desconocido"
 dir_stepper_barrido     = 1
 t_ultimo_barrido        = 0.0
-PASO_BARRIDO            = 15        # Pasos por incremento durante el barrido en pista (~2.6°)
+PASO_BARRIDO            = 5         # Pasos por incremento durante el barrido en pista (~0.9°)
 LIMITE_BARRIDO_PASOS    = 142       # ±25° de barrido suave (142 pasos del 28BYJ-48)
 info_mochila            = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0}
 ultimo_evento_teclado   = "Esperando tecla..."
@@ -190,6 +262,33 @@ ultimo_evento_sistema   = "Sistema iniciado en REPOSO"
 t_ultima_deteccion      = 0.0       # Timestamp del último fotograma donde se vio la mochila
 t_ultimo_track          = 0.0       # Timestamp del último ajuste de seguimiento de cámara
 signo_tracking          = 1         # Sentido de corrección visual (+1 normal, -1 invertido)
+t_captura_analizada     = 0.0       # t_captura del último frame que YOLO ya respondió
+esc_fase                = 'camara'  # 'camara' | 'espera_giro'
+esc_idx                 = 0
+esc_objetivo            = None
+esc_t_inicio            = 0.0
+esc_giros               = 0
+esc_posiciones          = list(POSICIONES_ESCANEO)
+conf_t_inicio           = 0.0       # Inicio de la racha de detecciones en confirmación
+conf_t_ultima           = 0.0       # Última detección contada en la racha
+conf_cuenta             = 0         # Frames con mochila en la racha actual
+cen_lado                = 'd'       # Hacia dónde girar si el objeto no se ve (lado donde estaba)
+cen_ok                  = 0         # Frames seguidos centrados
+cen_pasos               = 0         # Pasos de giro dados en el centrado actual
+cen_t_inicio            = 0.0
+cen_t_visto             = 0.0       # Última vez que se vio el objeto durante el centrado
+cen_t_frame_usado       = 0.0       # Último frame ya usado para decidir un paso
+cen_err_antes           = None      # Error (px) visto antes del último paso
+cen_cruces              = 0         # Veces que se pasó al otro lado (agranda un poco el margen para no oscilar)
+cen_escala              = 1.0       # Multiplica la duración de los pasos: baja si se pasa, sube si no se mueve
+resultado_frame         = (0.0, False, 0)  # (t_captura, detectado, error_x) del último frame analizado por YOLO
+pwm_enviado_pct         = None      # Último PWM enviado al Arduino (para alternar entre avance y giro)
+t_imagen_estable        = 0.0       # Frames capturados antes de este instante muestran cámara/chasis en movimiento
+
+# Último frame de cámara (lo actualiza hilo_captura_camara)
+frame_lock      = threading.Lock()
+ultimo_frame    = None
+t_ultimo_frame  = 0.0
 
 def log_evento(msg):
     global ultimo_evento_sistema
@@ -367,6 +466,7 @@ def detectar_arduinos():
 
 def test_servidor_yolo():
     global SERVER_URL
+    errores = []
     for ip in CANDIDATOS_IP_YOLO:
         base_url = f"http://{ip}:5000"
         detect_url = f"{base_url}/detect"
@@ -375,15 +475,21 @@ def test_servidor_yolo():
             if res.status_code in [200, 404, 405]:
                 SERVER_URL = detect_url
                 return True, f"En línea ({base_url})"
-        except Exception:
-            pass
+        except Exception as e:
+            errores.append(f"{ip}: {type(e).__name__}")
         try:
             res = requests.post(detect_url, timeout=1.2)
             SERVER_URL = detect_url
             return True, f"En línea ({detect_url})"
         except Exception:
             pass
-    return False, f"Sin respuesta (probado: {', '.join(CANDIDATOS_IP_YOLO)}:5000)"
+    return False, "Sin respuesta :5000 -> " + "; ".join(errores)
+
+def actualizar_estado_servidor(ok, msg):
+    global hw_servidor_ok, msg_servidor
+    if ok and not hw_servidor_ok:
+        log_evento(f"🌐 Servidor YOLO conectado: {SERVER_URL}")
+    hw_servidor_ok, msg_servidor = ok, msg
 
 def autodiagnostico_hardware():
     global hw_mic_ok, hw_parlante_ok, hw_camara_ok, hw_sensores_ok, hw_motores_ok, hw_servidor_ok
@@ -424,17 +530,31 @@ def enviar_motor(cmd, forzar=False):
     Evita saturar el puerto serial a 9600 baudios si el comando no ha cambiado.
     """
     global ultimo_comando_chasis, ultimo_cmd_enviado_ser, t_ultimo_envio_motor, alerta_motores_mostrada
+    global pwm_enviado_pct
     ahora = time.time()
     ultimo_comando_chasis = cmd
 
-    # Solo transmitir por UART si cambió el comando, si se fuerza, o como keepalive cada 0.4s
-    if not forzar and cmd == ultimo_cmd_enviado_ser and (ahora - t_ultimo_envio_motor < 0.4):
+    # Velocidad según el comando: giros más lentos; aproximación al objeto más lenta y en dos tramos
+    if cmd in ('a', 'd'):
+        pct_deseado = VEL_GIRO_PCT
+    elif cmd == 'w' and estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
+        pct_deseado = VEL_APROX_LENTA_PCT if distancia_frente < ZONA_LENTA_CM else VEL_APROXIMACION_PCT
+    else:
+        pct_deseado = velocidad_pwm_pct
+
+    # Solo transmitir por UART si cambió el comando o la velocidad, si se fuerza, o como keepalive cada 0.4s
+    if (not forzar and cmd == ultimo_cmd_enviado_ser and (ahora - t_ultimo_envio_motor < 0.4)
+            and (cmd == ' ' or pct_deseado == pwm_enviado_pct)):
         return
 
     with lock_motores:
         if ser_motores and ser_motores.is_open:
             try:
-                ser_motores.write(cmd.encode())
+                if cmd != ' ' and pct_deseado != pwm_enviado_pct:
+                    ser_motores.write(f"V{int(round(pct_deseado * 255 / 100))}\n".encode())
+                    pwm_enviado_pct = pct_deseado
+                cmd_hw = {'a': 'd', 'd': 'a'}.get(cmd, cmd) if INVERTIR_GIRO_CHASIS else cmd
+                ser_motores.write(cmd_hw.encode())
                 ser_motores.flush()
                 ultimo_cmd_enviado_ser = cmd
                 t_ultimo_envio_motor = ahora
@@ -458,10 +578,11 @@ def enviar_comando_aux_motores(cmd):
 
 def ajustar_velocidad_pwm(nuevo_pct):
     """Ajusta la velocidad PWM en Arduino Motores (20% a 100%) enviando V<0..255>."""
-    global velocidad_pwm_pct
+    global velocidad_pwm_pct, pwm_enviado_pct
     velocidad_pwm_pct = max(20, min(100, int(nuevo_pct)))
     val_255 = int(round(velocidad_pwm_pct * 255 / 100))
     enviar_comando_aux_motores(f"V{val_255}")
+    pwm_enviado_pct = velocidad_pwm_pct
     log_evento(f"⚡ Velocidad PWM: {velocidad_pwm_pct}% (V{val_255})")
 
 def girar_chasis_pulso(direccion, duracion_s=DURACION_PULSO_GIRO_S):
@@ -470,11 +591,11 @@ def girar_chasis_pulso(direccion, duracion_s=DURACION_PULSO_GIRO_S):
     El hilo de control a 50 Hz frenará automáticamente el chasis al cumplirse `t_fin_pulso_giro`.
     Además registra el giro neto para el contragiro de retorno.
     """
-    global t_fin_pulso_giro, direccion_giro_inicial, giro_neto_segundos
+    global t_fin_pulso_giro, direccion_giro_inicial, giro_neto_segundos, t_imagen_estable
     ahora = time.time()
     # Si ya está ejecutando un pulso de giro, no acumular otro encima
     if ahora < t_fin_pulso_giro:
-        return
+        return False
 
     if direccion_giro_inicial == ' ':
         direccion_giro_inicial = direccion
@@ -485,10 +606,15 @@ def girar_chasis_pulso(direccion, duracion_s=DURACION_PULSO_GIRO_S):
         giro_neto_segundos -= duracion_s
 
     t_fin_pulso_giro = ahora + duracion_s
+    t_imagen_estable = max(t_imagen_estable, ahora + duracion_s + ASENTAMIENTO_S)
     enviar_motor(direccion, forzar=True)
+    return True
 
 def mover_stepper(steps):
-    global ultimo_comando_stepper, pos_stepper_actual
+    global ultimo_comando_stepper, pos_stepper_actual, t_imagen_estable
+    if CAMARA_FIJA:
+        ultimo_comando_stepper = "FIJA (movimiento desactivado en el script)"
+        return
     if steps == 0:
         return
 
@@ -496,6 +622,8 @@ def mover_stepper(steps):
     effective_steps = target_pos - pos_stepper_actual
     if effective_steps == 0:
         return
+    t_imagen_estable = max(t_imagen_estable,
+                           time.time() + abs(effective_steps) / VEL_STEPPER_PASOS_S + ASENTAMIENTO_S)
 
     with lock_motores:
         if ser_motores and ser_motores.is_open:
@@ -516,7 +644,12 @@ def mover_stepper(steps):
             ultimo_comando_stepper = "FALLO: Motores NO conectado"
 
 def centrar_camara():
-    global pos_stepper_actual, ultimo_comando_stepper
+    global pos_stepper_actual, ultimo_comando_stepper, t_imagen_estable
+    if CAMARA_FIJA:
+        ultimo_comando_stepper = "FIJA (movimiento desactivado en el script)"
+        return
+    t_imagen_estable = max(t_imagen_estable,
+                           time.time() + abs(pos_stepper_actual) / VEL_STEPPER_PASOS_S + ASENTAMIENTO_S)
     with lock_motores:
         if ser_motores and ser_motores.is_open:
             try:
@@ -543,9 +676,15 @@ def hilo_lectura_sensores():
                     if len(partes) >= 4:
                         try:
                             dist_raw  = int(partes[0].strip())
-                            linea_izq = int(partes[1].strip())
-                            linea_cen = int(partes[2].strip())
-                            linea_der = int(partes[3].strip())
+                            izq = 1 if int(partes[1].strip()) else 0
+                            cen = 1 if int(partes[2].strip()) else 0
+                            der = 1 if int(partes[3].strip()) else 0
+                            if INVERTIR_LOGICA_IZQ: izq = 1 - izq
+                            if INVERTIR_LOGICA_CEN: cen = 1 - cen
+                            if INVERTIR_LOGICA_DER: der = 1 - der
+                            if INVERTIR_SENSORES_LINEA:
+                                izq, der = der, izq
+                            linea_izq, linea_cen, linea_der = izq, cen, der
 
                             # Recordar última desviación lateral para recuperar curvas si sale a (0,0,0)
                             if linea_izq and not linea_der:
@@ -571,13 +710,16 @@ def hilo_lectura_sensores():
                             alerta_sensores_mostrada = False
 
                             # Freno inmediato por ultrasonido sin esperar al hilo de cámara/YOLO
-                            if estado_actual == EstadoSistema.AVANZANDO_A_MOCHILA:
+                            if estado_actual in (EstadoSistema.AVANZANDO_A_MOCHILA,
+                                                 EstadoSistema.AVANZANDO_ULTRASONIDO):
                                 if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
                                     notificar_llegada_mochila()
 
                         except ValueError:
                             pass
-                elif "EVT:OBJETIVO_10CM" in linea and estado_actual != EstadoSistema.EN_OBJETIVO_SONIDO:
+                elif "EVT:OBJETIVO_10CM" in linea and estado_actual in (EstadoSistema.AVANZANDO_A_MOCHILA,
+                                                                         EstadoSistema.AVANZANDO_ULTRASONIDO):
+                    # Antes se aceptaba en cualquier estado: algo a <10 cm en REPOSO o en pista disparaba la alerta
                     notificar_llegada_mochila()
 
                 if ser_sensores.in_waiting > 120:
@@ -597,7 +739,7 @@ def hilo_lectura_motores():
             try:
                 linea = ser_motores.readline().decode('utf-8', errors='ignore').strip()
                 if linea:
-                    if "POS:" in linea:
+                    if "POS:" in linea and not CAMARA_FIJA:
                         val = linea.split("POS:")[1].strip().split()[0]
                         try:
                             pos_stepper_actual = int(val)
@@ -637,10 +779,52 @@ def hilo_control_navegacion():
     while running:
         ahora = time.time()
 
+        # Corte de pulsos de giro (alineación o escaneo) en cualquier estado
+        if t_fin_pulso_giro > 0 and ahora >= t_fin_pulso_giro:
+            t_fin_pulso_giro = 0.0
+            enviar_motor(' ', forzar=True)
+
         # 1. Estado REPOSO
         if estado_actual == EstadoSistema.REPOSO:
             if not control_manual_activo:
                 enviar_motor(' ')
+
+        # 0. AVANZANDO_ULTRASONIDO: recto hacia el objeto, solo con el ultrasonido (YOLO no interviene)
+        elif estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
+            if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
+                notificar_llegada_mochila()
+            elif ahora - tiempo_avance_inicio > TIEMPO_MAX_AVANCE_S:
+                enviar_motor(' ', forzar=True)
+                estado_actual = EstadoSistema.REPOSO
+                log_evento(f"⚠️ No llegó a {DISTANCIA_OBJETIVO_CM} cm en {TIEMPO_MAX_AVANCE_S:.0f}s: REPOSO")
+            elif ahora - t_ultimo_tlm > TIEMPO_MAX_SIN_TLM_S:
+                enviar_motor(' ', forzar=True)
+                log_evento("⚠️ Sin datos del ultrasonido: avance en pausa")
+            else:
+                enviar_motor('w')
+
+        # 1A. CENTRADO: quieto de frente al objeto
+        elif estado_actual == EstadoSistema.CENTRADO:
+            if t_fin_pulso_giro == 0.0:
+                enviar_motor(' ')
+
+        # 1A'. CENTRANDO: el bucle YOLO decide; aquí solo se controla pérdida y tiempo máximo
+        elif estado_actual == EstadoSistema.CENTRANDO:
+            if t_fin_pulso_giro == 0.0:
+                enviar_motor(' ')
+            paso_centrado(ahora)
+            if estado_actual != EstadoSistema.CENTRANDO:
+                pass
+            elif ahora - cen_t_visto > TIEMPO_SIN_VER_MAX_S:
+                reanudar_busqueda("🔍 Objeto perdido al centrar: retomando búsqueda")
+            elif ahora - cen_t_inicio > TIEMPO_MAX_CENTRADO_S:
+                enviar_motor(' ', forzar=True)
+                estado_actual = EstadoSistema.REPOSO
+                log_evento("⚠️ No se logró centrar a tiempo: REPOSO")
+
+        # 1B. Estado ESCANEO (barrer cámara, si no la ve girar el chasis un tramo, repetir)
+        elif estado_actual == EstadoSistema.ESCANEO:
+            paso_escaneo(ahora)
 
         # 2. Estado SEGUIR_PISTA (Seguidor de línea + Barrido suave de cámara)
         elif estado_actual == EstadoSistema.SEGUIR_PISTA:
@@ -651,7 +835,7 @@ def hilo_control_navegacion():
                 enviar_motor(' ')
 
             # Barrido automático de cámara (±25°) si no se ha visto la mochila en los últimos 2.0s
-            if (ahora - t_ultima_deteccion > 2.0) and (ahora - t_ultimo_barrido >= 0.16):
+            if (ahora - t_ultima_deteccion > 2.0) and (ahora - t_ultimo_barrido >= INTERVALO_BARRIDO_S):
                 t_ultimo_barrido = ahora
                 paso = PASO_BARRIDO * dir_stepper_barrido
                 if pos_stepper_actual + paso >= LIMITE_BARRIDO_PASOS:
@@ -665,17 +849,9 @@ def hilo_control_navegacion():
 
         # 3. Estado ALINEANDO_MOCHILA (Corte de pulsos de giro y recuperación si se pierde)
         elif estado_actual == EstadoSistema.ALINEANDO_MOCHILA:
-            # Si terminó el pulso corto de giro, frenar el chasis mientras espera el siguiente frame YOLO
-            if t_fin_pulso_giro > 0 and ahora >= t_fin_pulso_giro:
-                t_fin_pulso_giro = 0.0
-                enviar_motor(' ', forzar=True)
-
             # Si se perdió de vista la mochila por completo durante más de TIEMPO_PERDIDA_OBJETIVO
             if ahora - t_ultima_deteccion > TIEMPO_PERDIDA_OBJETIVO:
-                enviar_motor(' ', forzar=True)
-                centrar_camara()
-                estado_actual = EstadoSistema.SEGUIR_PISTA
-                log_evento("🔍 Mochila perdida de vista: retomando búsqueda en pista")
+                reanudar_busqueda("🔍 Mochila perdida de vista: retomando búsqueda")
 
         # 4. Estado AVANZANDO_A_MOCHILA (Verificación continua de ultrasonido y pérdida de objetivo)
         elif estado_actual == EstadoSistema.AVANZANDO_A_MOCHILA:
@@ -684,9 +860,7 @@ def hilo_control_navegacion():
             elif ahora - t_ultima_deteccion > 1.2:
                 enviar_motor(' ')
                 if ahora - t_ultima_deteccion > TIEMPO_PERDIDA_OBJETIVO:
-                    centrar_camara()
-                    estado_actual = EstadoSistema.SEGUIR_PISTA
-                    log_evento("🔍 Objetivo perdido al avanzar: retomando búsqueda")
+                    reanudar_busqueda("🔍 Objetivo perdido al avanzar: retomando búsqueda")
                 else:
                     log_evento("⚠️ Objetivo fuera de visión, chasis en pausa")
 
@@ -705,7 +879,195 @@ def iniciar_busqueda():
     tiempo_avance_total    = 0.0
     log_evento("🚀 Búsqueda de mochila iniciada")
     threading.Thread(target=sonar_conexion, daemon=True).start()
-    estado_actual = EstadoSistema.SEGUIR_PISTA
+    reiniciar_escaneo()
+    estado_actual = estado_busqueda()
+
+def estado_busqueda():
+    """Estado de búsqueda según MODO_BUSQUEDA."""
+    return EstadoSistema.ESCANEO if MODO_BUSQUEDA == 'escaneo' else EstadoSistema.SEGUIR_PISTA
+
+def reiniciar_escaneo():
+    global esc_fase, esc_idx, esc_objetivo, esc_giros, esc_posiciones
+    global conf_t_inicio, conf_t_ultima, conf_cuenta
+    conf_t_inicio = conf_t_ultima = 0.0
+    conf_cuenta = 0
+    esc_fase = 'camara'
+    esc_idx = 0
+    esc_objetivo = None
+    esc_giros = 0
+    # Cámara fija: una sola "parada" al frente; entre miradas gira el chasis
+    esc_posiciones = [0] if CAMARA_FIJA else list(POSICIONES_ESCANEO)
+
+def reanudar_busqueda(motivo):
+    """Vuelve al estado de búsqueda configurado (tras perder la mochila)."""
+    global estado_actual
+    enviar_motor(' ', forzar=True)
+    reiniciar_escaneo()
+    if MODO_BUSQUEDA != 'escaneo':
+        centrar_camara()
+    estado_actual = estado_busqueda()
+    log_evento(motivo)
+
+def paso_escaneo(ahora):
+    """
+    Máquina de estados del ESCANEO (se llama a 50 Hz desde hilo_control_navegacion):
+      1. 'camara': la cámara se detiene en cada posición y espera a que YOLO analice
+         un frame tomado con todo quieto. Si en alguna la ve, el bucle principal toma el control.
+      2. Si recorrió todas las posiciones sin verla: gira el chasis un tramo ('espera_giro')
+         y repite el barrido en sentido contrario.
+    """
+    global esc_fase, esc_idx, esc_objetivo, esc_t_inicio, esc_giros, esc_posiciones, estado_actual
+
+    # Mochila vista hace poco: congelar cámara y chasis mientras se confirma la detección
+    if ahora - t_ultima_deteccion < ESPERA_TRAS_PERDIDA_S:
+        if t_fin_pulso_giro == 0.0:
+            enviar_motor(' ')
+        return
+
+    if esc_fase == 'camara':
+        if t_fin_pulso_giro == 0.0:
+            enviar_motor(' ')
+        if esc_objetivo is None:
+            if esc_idx >= len(esc_posiciones):
+                # Barrido completo sin verla: girar el chasis un tramo
+                if esc_giros >= MAX_GIROS_ESCANEO:
+                    enviar_motor(' ', forzar=True)
+                    centrar_camara()
+                    estado_actual = EstadoSistema.REPOSO
+                    log_evento(f"❓ Mochila no encontrada tras {esc_giros} giros: REPOSO")
+                    return
+                if girar_chasis_pulso(GIRO_ESCANEO_DIR, GIRO_ESCANEO_S):
+                    esc_giros += 1
+                    esc_fase = 'espera_giro'
+                    esc_t_inicio = ahora
+                    log_evento(f"↻ Escaneo: giro de chasis {esc_giros}/{MAX_GIROS_ESCANEO}")
+                return
+            esc_objetivo = esc_posiciones[esc_idx]
+            mover_stepper(esc_objetivo - pos_stepper_actual)
+            esc_t_inicio = ahora
+        else:
+            # Pasar a la siguiente posición cuando YOLO ya analizó un frame tomado con la cámara quieta
+            frame_ok = (t_captura_analizada >= t_imagen_estable) and (ahora - esc_t_inicio >= PAUSA_EN_POSICION_S)
+            listo = frame_ok or (ahora - esc_t_inicio > max(ESPERA_MAX_POSICION, PAUSA_EN_POSICION_S))
+            if listo:
+                esc_idx += 1
+                esc_objetivo = None
+
+    elif esc_fase == 'espera_giro':
+        if t_fin_pulso_giro == 0.0 and ahora - esc_t_inicio >= GIRO_ESCANEO_S + PAUSA_TRAS_GIRO_S:
+            esc_posiciones.reverse()   # barrer de vuelta desde donde quedó la cámara
+            esc_idx = 0
+            esc_objetivo = None
+            esc_fase = 'camara'
+
+def confirmar_deteccion_escaneo():
+    """
+    Se llama desde el bucle YOLO cada vez que un frame estable muestra la mochila en ESCANEO.
+    Solo detiene la búsqueda si la mochila se ve de forma sostenida (evita falsos positivos de 1 frame).
+    """
+    global conf_t_inicio, conf_t_ultima, conf_cuenta, estado_actual
+    ahora = time.time()
+    if conf_cuenta == 0 or ahora - conf_t_ultima > HUECO_MAX_DETECCION_S:
+        conf_t_inicio = ahora
+        conf_cuenta = 0
+    conf_cuenta += 1
+    conf_t_ultima = ahora
+
+    if conf_cuenta >= DETECCIONES_MINIMAS and ahora - conf_t_inicio >= TIEMPO_CONFIRMACION_S:
+        enviar_motor(' ', forzar=True)
+        conf_cuenta = 0
+        if ACCION_AL_CONFIRMAR == 'detenerse':
+            estado_actual = EstadoSistema.REPOSO   # En REPOSO la cámara sigue apuntando a la mochila
+            log_evento("✅ Mochila confirmada: búsqueda detenida")
+        else:
+            iniciar_centrado()
+        threading.Thread(target=sonar_conexion, daemon=True).start()
+    else:
+        log_evento(f"👀 Confirmando mochila... ({conf_cuenta}/{DETECCIONES_MINIMAS}, "
+                   f"{ahora - conf_t_inicio:.1f}/{TIEMPO_CONFIRMACION_S:.1f}s)")
+
+def iniciar_centrado():
+    """Tras confirmar el objeto: cámara al frente y el robot girará hacia el lado donde estaba."""
+    global estado_actual, cen_lado, cen_ok, cen_pasos, cen_t_inicio, cen_t_visto, cen_t_frame_usado
+    enviar_motor(' ', forzar=True)
+    # Lado del objeto respecto al chasis: según hacia dónde apunta la cámara (o el error en imagen)
+    if abs(pos_stepper_actual) > 10:
+        cen_lado = 'd' if pos_stepper_actual > 0 else 'a'
+    else:
+        cen_lado = 'd' if info_mochila['error_x'] * signo_tracking > 0 else 'a'
+    global cen_err_antes, cen_cruces
+    cen_cruces = 0
+    cen_ok = 0
+    cen_pasos = 0
+    cen_err_antes = None
+    cen_t_inicio = cen_t_visto = time.time()
+    cen_t_frame_usado = 0.0
+    centrar_camara()
+    estado_actual = EstadoSistema.CENTRANDO
+    log_evento(f"🎯 Centrando: cámara al frente, robot gira a la {'DERECHA' if cen_lado == 'd' else 'IZQUIERDA'}")
+
+def objetivo_centrado_listo():
+    global estado_actual, tiempo_avance_inicio
+    enviar_motor(' ', forzar=True)
+    if ACCION_AL_CONFIRMAR == 'acercarse':
+        estado_actual = EstadoSistema.AVANZANDO_ULTRASONIDO
+        tiempo_avance_inicio = time.time()
+        log_evento(f"✅ De frente al objetivo ({cen_pasos} pasos): avanzando por ultrasonido")
+    else:
+        estado_actual = EstadoSistema.CENTRADO
+        log_evento(f"✅ Robot centrado de frente al objetivo ({cen_pasos} pasos)")
+        threading.Thread(target=sonar_alerta, daemon=True).start()
+
+def paso_centrado(ahora):
+    """
+    Llamado a 50 Hz en estado CENTRANDO. Ciclo: dar un paso de giro -> esperar a que el robot
+    se detenga -> mirar UN frame nuevo -> decidir el siguiente paso.
+      - Objeto visible y centrado (2 frames seguidos)  -> listo.
+      - Objeto visible pero descentrado                -> paso hacia el lado del objeto
+                                                          (fino si está cerca del centro).
+      - Objeto no visible                              -> paso hacia el último lado conocido.
+    """
+    global cen_ok, cen_pasos, cen_lado, cen_t_visto, cen_t_frame_usado, cen_err_antes, cen_escala, cen_cruces
+    if t_fin_pulso_giro != 0.0:
+        return                                   # Paso en curso
+    t_frame, visto, err = resultado_frame
+    if t_frame < t_imagen_estable or t_frame <= cen_t_frame_usado:
+        return                                   # Esperar un frame tomado con todo quieto
+    cen_t_frame_usado = t_frame
+
+    if visto:
+        cen_t_visto = ahora
+        e = err * signo_tracking
+        # Ajustar el largo de los pasos según el efecto del paso anterior
+        if cen_err_antes is not None:
+            if err * cen_err_antes < 0 and abs(err) > MARGEN_CENTRO_FINAL_PX:
+                cen_cruces += 1
+                cen_escala = max(0.5, cen_escala * 0.6)      # Se pasó al otro lado: pasos más cortos
+            elif abs(err) > abs(cen_err_antes) - 5:
+                cen_escala = min(2.0, cen_escala * 1.5)       # Casi no se movió: pasos más largos
+        cen_err_antes = None
+        # Si el paso mínimo es demasiado grueso para el margen, tolerar un poco más tras cada cruce
+        margen = MARGEN_CENTRO_FINAL_PX * min(3.0, 1.0 + 0.5 * cen_cruces)
+        if abs(err) <= margen:
+            cen_ok += 1
+            if cen_ok >= FRAMES_CENTRADO_OK:
+                objetivo_centrado_listo()
+            return
+        cen_ok = 0
+        cen_lado = 'd' if e > 0 else 'a'
+        dur = (PASO_GIRO_FINO_S if abs(err) < UMBRAL_FINO_PX else PASO_GIRO_S) * cen_escala
+        dur = max(PASO_GIRO_MINIMO_S, dur)
+        cen_err_antes = err
+        detalle = f"objeto a {err:+d} px"
+    else:
+        cen_ok = 0
+        cen_err_antes = None
+        dur = PASO_GIRO_SIN_VER_S
+        detalle = "objeto fuera de imagen"
+
+    if girar_chasis_pulso(cen_lado, dur):
+        cen_pasos += 1
+        log_evento(f"↻ Centrando paso {cen_pasos}: {detalle}, giro {'DER' if cen_lado == 'd' else 'IZQ'} {dur:.2f}s")
 
 def hilo_reconocimiento_voz():
     global estado_actual, running, ultima_voz_escuchada, control_manual_activo
@@ -738,12 +1100,16 @@ def hilo_reconocimiento_voz():
             renderizar_dashboard()
 
             # 1. En reposo: escuchar orden para iniciar la búsqueda
-            if estado_actual == EstadoSistema.REPOSO:
+            if estado_actual in (EstadoSistema.REPOSO, EstadoSistema.CENTRADO):
                 if any(frase in texto for frase in TRIGGER_VOZ_BUSCAR):
                     iniciar_busqueda()
 
             # 2. En cualquier momento de la búsqueda o en el objetivo: escuchar 'listo', 'para', 'stop'
             elif estado_actual in [
+                EstadoSistema.ESCANEO,
+                EstadoSistema.CENTRANDO,
+                EstadoSistema.CENTRADO,
+                EstadoSistema.AVANZANDO_ULTRASONIDO,
                 EstadoSistema.SEGUIR_PISTA,
                 EstadoSistema.ALINEANDO_MOCHILA,
                 EstadoSistema.AVANZANDO_A_MOCHILA,
@@ -882,7 +1248,7 @@ def hilo_teclado():
                 enviar_comando_aux_motores('K')
                 ultimo_evento_teclado = "Diagnóstico switch (K)"
                 renderizar_dashboard()
-            elif cmd == 'z':
+            elif cmd == 'z' and not CAMARA_FIJA:
                 enviar_comando_aux_motores('Z')
                 ultimo_evento_teclado = "Test LEDs ULN2003 (Z: A->B->C->D)"
                 renderizar_dashboard()
@@ -908,7 +1274,7 @@ def notificar_llegada_mochila():
     enviar_motor(' ', forzar=True)
     if tiempo_avance_inicio > 0:
         tiempo_avance_total = time.time() - tiempo_avance_inicio
-    log_evento("🎯 Objetivo mochila alcanzado (<=15 cm)")
+    log_evento(f"🎯 Objetivo alcanzado (<= {DISTANCIA_OBJETIVO_CM} cm, medido {distancia_frente} cm)")
     centrar_camara()
     threading.Thread(target=sonar_alerta, daemon=True).start()
 
@@ -983,17 +1349,30 @@ def ejecutar_seguimiento_linea():
     Lógica de seguimiento de pista a 50 Hz con memoria de última dirección lateral
     para recuperar la cinta en curvas cerradas cuando los 3 sensores leen (0, 0, 0).
     """
+    global t_sin_linea_desde, estado_actual
+    if linea_izq or linea_cen or linea_der:
+        t_sin_linea_desde = 0.0
+
     if linea_cen and not linea_izq and not linea_der:
         enviar_motor('w')
     elif linea_izq and not linea_der:
         enviar_motor('a')
     elif linea_der and not linea_izq:
         enviar_motor('d')
-    elif linea_izq and linea_cen and linea_der:
-        enviar_motor('w')
+    elif linea_izq and linea_der:
+        enviar_motor('w')          # (1,1,1) cruce o (1,0,1) bifurcación: seguir recto
     else:
-        # Si ningún sensor ve la línea (0,0,0), recuperar hacia el último borde detectado
-        enviar_motor(ultima_dir_linea)
+        # Ningún sensor ve la línea (0,0,0): recuperar hacia el último borde detectado, con límite de tiempo
+        ahora = time.time()
+        if t_sin_linea_desde == 0.0:
+            t_sin_linea_desde = ahora
+        if ahora - t_sin_linea_desde > TIEMPO_MAX_SIN_LINEA_S:
+            enviar_motor(' ', forzar=True)
+            estado_actual = EstadoSistema.REPOSO
+            t_sin_linea_desde = 0.0
+            log_evento(f"⚠️ Cinta perdida por más de {TIEMPO_MAX_SIN_LINEA_S:.0f}s: REPOSO")
+        else:
+            enviar_motor(ultima_dir_linea)
 
 # ==========================================
 # INTERFAZ EN VIVO: DASHBOARD EN TERMINAL
@@ -1078,11 +1457,18 @@ def renderizar_dashboard():
         stepper_str += f" | Sw: {estado_switch_hardware}"
 
     # 5. Visión YOLO
-    if info_mochila['detectada']:
+    if estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
+        tramo = f"LENTO {VEL_APROX_LENTA_PCT}%" if distancia_frente < ZONA_LENTA_CM else f"{VEL_APROXIMACION_PCT}%"
+        vision_str = f"📏 Avance solo por ultrasonido: {distancia_frente} cm (meta {DISTANCIA_OBJETIVO_CM} cm, vel {tramo})"
+    elif info_mochila['detectada']:
         dir_err = "IZQUIERDA" if info_mochila['error_x'] < 0 else "DERECHA" if info_mochila['error_x'] > 0 else "CENTRADA"
         vision_str = f"🎯 ENCONTRADA | X={info_mochila['center_x']}px | Error={info_mochila['error_x']:+d}px ({dir_err}) | Conf={info_mochila['conf']*100:.0f}%"
     else:
-        if estado_actual == EstadoSistema.SEGUIR_PISTA:
+        if estado_actual == EstadoSistema.CENTRANDO:
+            vision_str = f"🎯 Centrando (paso {cen_pasos}) - objeto fuera de imagen, girando {'DER' if cen_lado == 'd' else 'IZQ'}"
+        elif estado_actual == EstadoSistema.ESCANEO:
+            vision_str = f"🔍 Escaneando... (parada {min(esc_idx + 1, len(esc_posiciones))}/{len(esc_posiciones)}, giros {esc_giros}/{MAX_GIROS_ESCANEO})"
+        elif estado_actual == EstadoSistema.SEGUIR_PISTA:
             vision_str = "🔍 Buscando... (Barrido de cámara ±25°)"
         elif estado_actual == EstadoSistema.REPOSO:
             vision_str = "⏸️ Sistema en reposo (esperando orden)"
@@ -1142,17 +1528,54 @@ def hilo_dashboard_terminal():
             pass
 
 # ==========================================
-# BUCLE PRINCIPAL (CÁMARA + VISIÓN YOLO)
+# HILO 4: CAPTURA CONTINUA DE CÁMARA
+# ==========================================
+def hilo_captura_camara():
+    """
+    Lee la cámara sin parar y deja siempre disponible el frame más reciente.
+    Así el bucle YOLO nunca procesa frames viejos acumulados en el buffer
+    (reemplaza el truco de cap.grab() x4).
+    """
+    global ultimo_frame, t_ultimo_frame, alerta_camara_mostrada
+    cap = None
+    while running:
+        if cap is None or not cap.isOpened():
+            cap = cv2.VideoCapture(0)
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))  # menos carga USB en la Pi
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, ANCHO_IMAGEN)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if not cap.isOpened():
+                alerta_camara_mostrada = True
+                time.sleep(1.0)
+                continue
+            alerta_camara_mostrada = False
+
+        ret, frame = cap.read()
+        if not ret:
+            alerta_camara_mostrada = True
+            time.sleep(0.2)
+            continue
+        alerta_camara_mostrada = False
+        with frame_lock:
+            ultimo_frame = frame
+            t_ultimo_frame = time.time()
+    if cap:
+        cap.release()
+
+# ==========================================
+# BUCLE PRINCIPAL (VISIÓN YOLO + DECISIONES)
 # ==========================================
 def main():
     global estado_actual, running, tiempo_avance_inicio
-    global alerta_camara_mostrada, alerta_servidor_mostrada
-    global info_mochila, t_ultima_deteccion, t_ultimo_track
+    global alerta_servidor_mostrada
+    global info_mochila, t_ultima_deteccion, t_ultimo_track, t_captura_analizada, resultado_frame
 
     # 1. Autodiagnóstico modular de inicio
     autodiagnostico_hardware()
 
-    # 2. Iniciar hilos independientes (Sensores, Motores, Control 50 Hz, Voz, Teclado, Dashboard)
+    # 2. Iniciar hilos independientes (Cámara, Sensores, Motores, Control 50 Hz, Voz, Teclado, Dashboard)
+    threading.Thread(target=hilo_captura_camara, daemon=True).start()
     threading.Thread(target=hilo_lectura_sensores, daemon=True).start()
     threading.Thread(target=hilo_lectura_motores, daemon=True).start()
     threading.Thread(target=hilo_control_navegacion, daemon=True).start()
@@ -1160,158 +1583,177 @@ def main():
     threading.Thread(target=hilo_teclado, daemon=True).start()
     threading.Thread(target=hilo_dashboard_terminal, daemon=True).start()
 
-    cap = None
-    frame_counter = 0
+    # Conexión HTTP persistente: evita abrir un socket TCP nuevo en cada frame
+    sesion_http = requests.Session()
+    t_frame_procesado = 0.0
+    fallos_seguidos = 0
+    t_ultimo_reintento = 0.0
 
     try:
         while running:
-            # Gestión de apertura de cámara (si no está conectada, el hilo de control 50 Hz sigue operando)
-            if cap is None or not cap.isOpened():
-                cap = cv2.VideoCapture(0)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, ANCHO_IMAGEN)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                if not cap.isOpened():
-                    if not alerta_camara_mostrada:
-                        alerta_camara_mostrada = True
-                    time.sleep(1.0)
-                    continue
-                else:
-                    alerta_camara_mostrada = False
-
-            ret, frame = cap.read()
-            if not ret:
-                if not alerta_camara_mostrada:
-                    alerta_camara_mostrada = True
-                time.sleep(0.2)
+            with frame_lock:
+                frame = ultimo_frame
+                t_captura = t_ultimo_frame
+            if frame is None or t_captura <= t_frame_procesado:
+                time.sleep(0.005)
                 continue
+            t_frame_procesado = t_captura
+
+            # Servidor caído o no encontrado: volver a buscarlo cada 3 s (en todas las IPs candidatas)
+            if not hw_servidor_ok:
+                if time.time() - t_ultimo_reintento < 3.0:
+                    time.sleep(0.05)
+                    continue
+                t_ultimo_reintento = time.time()
+                actualizar_estado_servidor(*test_servidor_yolo())
+                if not hw_servidor_ok:
+                    continue
+
+            ancho_real = frame.shape[1]
+            centro_x_frame = ancho_real // 2
+
+            # Enviar imagen reducida (YOLO usa imgsz=320): menos bytes por Wi-Fi = más FPS en el stream
+            escala = ANCHO_ENVIO_YOLO / ancho_real
+            if escala < 1.0:
+                frame_envio = cv2.resize(frame, (ANCHO_ENVIO_YOLO, int(frame.shape[0] * escala)),
+                                         interpolation=cv2.INTER_AREA)
             else:
-                alerta_camara_mostrada = False
+                frame_envio = frame
+                escala = 1.0
+            _, encoded = cv2.imencode('.jpg', frame_envio, [cv2.IMWRITE_JPEG_QUALITY, CALIDAD_JPEG_ENVIO])
 
-            frame_counter += 1
+            try:
+                res = sesion_http.post(
+                    SERVER_URL,
+                    files={'image': ('frame.jpg', encoded.tobytes(), 'image/jpeg')},
+                    timeout=1.5
+                )
+                data = res.json()
+                alerta_servidor_mostrada = False
+                fallos_seguidos = 0
+                t_captura_analizada = t_captura
 
-            # Transmisión y procesamiento continuo con YOLO (1 de cada 3 frames)
-            if frame_counter % 3 == 0:
-                for _ in range(4):
-                    cap.grab()
-                ret_fresh, frame_fresh = cap.retrieve()
-                if ret_fresh and frame_fresh is not None:
-                    frame = frame_fresh
+                detecciones = data if isinstance(data, list) else data.get('detections', [])
 
-                ancho_real = frame.shape[1] if frame is not None else ANCHO_IMAGEN
-                centro_x_frame = ancho_real // 2
+                # Buscar la detección de mochila con mayor confianza
+                mochila = None
+                mejor_conf = -1.0
+                for d in detecciones:
+                    label = str(d.get('label', '')).lower()
+                    conf_d = float(d.get('confidence', 0.0))
+                    if any(c in label for c in CLASES_OBJETIVO) and conf_d > mejor_conf:
+                        mochila = d
+                        mejor_conf = conf_d
 
-                _, encoded = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 50])
+                if mochila is not None:
+                    t_ultima_deteccion = time.time()
+                    # Reescalar center_x a la resolución original (las ganancias están ajustadas a 640 px)
+                    center_x = int(float(mochila.get('center_x', centro_x_frame * escala)) / escala)
+                    conf = float(mochila.get('confidence', 0.0))
+                    error_x  = center_x - centro_x_frame
 
-                try:
-                    res = requests.post(
-                        SERVER_URL,
-                        files={'image': ('frame.jpg', encoded.tobytes(), 'image/jpeg')},
-                        timeout=2.0
-                    )
-                    data = res.json()
-                    alerta_servidor_mostrada = False
+                    info_mochila = {
+                        'detectada': True,
+                        'center_x': center_x,
+                        'error_x': error_x,
+                        'conf': conf
+                    }
+                    resultado_frame = (t_captura, True, error_x)
 
-                    detecciones = data if isinstance(data, list) else data.get('detections', [])
+                    # ¿Este frame se tomó con la cámara y el chasis quietos?
+                    # Si no, su error_x ya no es válido y corregir con él produce sobregiro.
+                    imagen_estable = t_captura >= t_imagen_estable
 
-                    # Buscar la detección de mochila con mayor confianza
-                    mochila = None
-                    mejor_conf = -1.0
-                    for d in detecciones:
-                        label = str(d.get('label', '')).lower()
-                        conf_d = float(d.get('confidence', 0.0))
-                        if ('mochila' in label or 'backpack' in label or label == '0') and conf_d > mejor_conf:
-                            mochila = d
-                            mejor_conf = conf_d
+                    # 1. En REPOSO: solo la cámara sigue la mochila (sin mover las ruedas)
+                    if estado_actual == EstadoSistema.REPOSO:
+                        if imagen_estable and abs(error_x) > 28 and (time.time() - t_ultimo_track >= 0.18):
+                            t_ultimo_track = time.time()
+                            steps_stepper = int(error_x * 0.07 * signo_tracking)
+                            if steps_stepper == 0:
+                                steps_stepper = 4 if (error_x * signo_tracking) > 0 else -4
+                            steps_stepper = max(-25, min(25, steps_stepper))
+                            mover_stepper(steps_stepper)
 
-                    if mochila is not None:
-                        t_ultima_deteccion = time.time()
-                        center_x = int(mochila.get('center_x', centro_x_frame))
-                        conf = float(mochila.get('confidence', 0.0))
-                        error_x  = center_x - centro_x_frame
+                    # 1A. En CENTRANDO: lo maneja el hilo de control (paso_centrado) con resultado_frame
+                    elif estado_actual == EstadoSistema.CENTRANDO:
+                        pass
 
-                        info_mochila = {
-                            'detectada': True,
-                            'center_x': center_x,
-                            'error_x': error_x,
-                            'conf': conf
-                        }
+                    # 1B. En ESCANEO: no mover nada, solo confirmar que la detección se sostiene
+                    elif estado_actual == EstadoSistema.ESCANEO:
+                        if imagen_estable:
+                            confirmar_deteccion_escaneo()
 
-                        # 1. En REPOSO: solo la cámara sigue la mochila (sin mover las ruedas)
-                        if estado_actual == EstadoSistema.REPOSO:
-                            if abs(error_x) > 28 and (time.time() - t_ultimo_track >= 0.18):
+                    # 2. En BÚSQUEDA (SEGUIR_PISTA / ALINEANDO_MOCHILA / AVANZANDO_A_MOCHILA)
+                    elif estado_actual in [
+                        EstadoSistema.SEGUIR_PISTA,
+                        EstadoSistema.ALINEANDO_MOCHILA,
+                        EstadoSistema.AVANZANDO_A_MOCHILA
+                    ]:
+                        steps_visual = 0
+                        if abs(error_x) > 25:
+                            steps_visual = int(error_x * 0.07 * signo_tracking)
+                            if steps_visual == 0:
+                                steps_visual = 4 if (error_x * signo_tracking) > 0 else -4
+                            steps_visual = max(-25, min(25, steps_visual))
+
+                        if not imagen_estable:
+                            # Frame tomado en movimiento: no corregir; solo mantener el avance si ya íbamos.
+                            if (estado_actual == EstadoSistema.AVANZANDO_A_MOCHILA
+                                    and not (0 < distancia_frente <= DISTANCIA_OBJETIVO_CM)):
+                                enviar_motor('w')
+
+                        # Caso A: la cámara está girada respecto al chasis -> girar el chasis hacia ella
+                        elif abs(pos_stepper_actual) > MARGEN_ALINEACION_PASOS:
+                            estado_actual = EstadoSistema.ALINEANDO_MOCHILA
+                            signo_pos = 1 if pos_stepper_actual > 0 else -1
+                            dir_giro = 'd' if signo_pos > 0 else 'a'
+                            # Pulso proporcional al ángulo: lejos = pulso largo, cerca = pulso corto
+                            frac = min(1.0, abs(pos_stepper_actual) / LIMITE_BARRIDO_PASOS)
+                            dur = DURACION_PULSO_MIN_S + (DURACION_PULSO_GIRO_S - DURACION_PULSO_MIN_S) * frac
+                            if girar_chasis_pulso(dir_giro, dur):
+                                # La cámara devuelve exactamente lo que giró el chasis (más el ajuste visual)
+                                compensacion = -signo_pos * int(round(dur * PASOS_CAMARA_POR_SEG_GIRO))
+                                pasos_combinados = max(-25, min(25, steps_visual + compensacion))
+                                if abs(pasos_combinados) >= 3:
+                                    mover_stepper(pasos_combinados)
+
+                        # Caso B: cámara al frente pero mochila descentrada en la imagen.
+                        #         Solo gira el chasis (antes giraban chasis Y cámara a la vez = doble corrección).
+                        elif abs(error_x) > MARGEN_CENTRO_PX:
+                            estado_actual = EstadoSistema.ALINEANDO_MOCHILA
+                            frac = min(1.0, abs(error_x) / centro_x_frame)
+                            dur = DURACION_PULSO_MIN_S + (DURACION_PULSO_GIRO_S - DURACION_PULSO_MIN_S) * frac
+                            dir_giro = 'd' if (error_x * signo_tracking) > 0 else 'a'
+                            girar_chasis_pulso(dir_giro, dur)
+
+                        # Caso C: cámara al frente y mochila centrada -> avanzar
+                        else:
+                            if time.time() - t_ultimo_track >= 0.18 and abs(steps_visual) >= 4:
                                 t_ultimo_track = time.time()
-                                steps_stepper = int(error_x * 0.07 * signo_tracking)
-                                if steps_stepper == 0:
-                                    steps_stepper = 4 if (error_x * signo_tracking) > 0 else -4
-                                steps_stepper = max(-25, min(25, steps_stepper))
-                                mover_stepper(steps_stepper)
+                                mover_stepper(steps_visual)
 
-                        # 2. En BÚSQUEDA (SEGUIR_PISTA / ALINEANDO_MOCHILA / AVANZANDO_A_MOCHILA):
-                        #    Coordinación simultánea Cámara + Giro del Chasis para salir de la línea y encarar la mochila
-                        elif estado_actual in [
-                            EstadoSistema.SEGUIR_PISTA,
-                            EstadoSistema.ALINEANDO_MOCHILA,
-                            EstadoSistema.AVANZANDO_A_MOCHILA
-                        ]:
-                            # Calcular cuántos pasos necesita la cámara para centrar la mochila en la imagen
-                            steps_visual = 0
-                            if abs(error_x) > 25:
-                                steps_visual = int(error_x * 0.07 * signo_tracking)
-                                if steps_visual == 0:
-                                    steps_visual = 4 if (error_x * signo_tracking) > 0 else -4
-                                steps_visual = max(-25, min(25, steps_visual))
+                            if estado_actual != EstadoSistema.AVANZANDO_A_MOCHILA:
+                                estado_actual = EstadoSistema.AVANZANDO_A_MOCHILA
+                                if tiempo_avance_inicio == 0.0:
+                                    tiempo_avance_inicio = time.time()
+                                log_evento("🎯 Mochila encarada: avanzando al objetivo")
 
-                            # Caso A: La cámara está girada respecto al frente del chasis (|pos_stepper| > 25 pasos)
-                            if abs(pos_stepper_actual) > MARGEN_ALINEACION_PASOS:
-                                estado_actual = EstadoSistema.ALINEANDO_MOCHILA
-                                dir_giro = 'd' if pos_stepper_actual > 0 else 'a'
-                                girar_chasis_pulso(dir_giro)
-
-                                # Mientras el chasis gira hacia la mochila, regresamos suavemente la cámara hacia 0°
-                                # combinando la compensación del giro con el seguimiento visual en UN SOLO movimiento
-                                if time.time() - t_ultimo_track >= 0.16:
-                                    t_ultimo_track = time.time()
-                                    compensacion_chasis = -15 if pos_stepper_actual > 0 else 15
-                                    pasos_combinados = max(-25, min(25, steps_visual + compensacion_chasis))
-                                    if abs(pasos_combinados) >= 3:
-                                        mover_stepper(pasos_combinados)
-
-                            # Caso B: La cámara ya apunta casi al frente (|pos_stepper| <= 25), pero la mochila
-                            #         está descentrada en la imagen (|error_x| > 35 px)
-                            elif abs(error_x) > MARGEN_CENTRO_PX:
-                                estado_actual = EstadoSistema.ALINEANDO_MOCHILA
-                                if time.time() - t_ultimo_track >= 0.16 and steps_visual != 0:
-                                    t_ultimo_track = time.time()
-                                    mover_stepper(steps_visual)
-                                dir_giro = 'd' if (error_x * signo_tracking) > 0 else 'a'
-                                girar_chasis_pulso(dir_giro)
-
-                            # Caso C: Cámara al frente (|pos_stepper| <= 25) Y mochila centrada en imagen (|error_x| <= 35 px)
-                            #         -> El robot ya está mirando de frente a la mochila: avanzar hacia ella
+                            if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
+                                notificar_llegada_mochila()
                             else:
-                                if time.time() - t_ultimo_track >= 0.18 and abs(steps_visual) >= 4:
-                                    t_ultimo_track = time.time()
-                                    mover_stepper(steps_visual)
+                                enviar_motor('w')
+                else:
+                    info_mochila = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0}
+                    resultado_frame = (t_captura, False, 0)
 
-                                if estado_actual != EstadoSistema.AVANZANDO_A_MOCHILA:
-                                    estado_actual = EstadoSistema.AVANZANDO_A_MOCHILA
-                                    if tiempo_avance_inicio == 0.0:
-                                        tiempo_avance_inicio = time.time()
-                                    log_evento("🎯 Mochila encarada: avanzando al objetivo")
-
-                                if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
-                                    notificar_llegada_mochila()
-                                else:
-                                    enviar_motor('w')
-                    else:
-                        info_mochila = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0}
-
-                except Exception:
-                    if not alerta_servidor_mostrada:
-                        alerta_servidor_mostrada = True
-
-            time.sleep(0.03)
+            except Exception as e:
+                fallos_seguidos += 1
+                if fallos_seguidos >= 3:
+                    actualizar_estado_servidor(False, f"Perdido ({SERVER_URL}): {type(e).__name__}")
+                    fallos_seguidos = 0
+                if not alerta_servidor_mostrada:
+                    alerta_servidor_mostrada = True
+                time.sleep(0.2)
 
     except KeyboardInterrupt:
         print("\nCerrando sistema...")
@@ -1319,7 +1761,6 @@ def main():
         running = False
         enviar_motor(' ', forzar=True)
         restaurar_terminal()
-        if cap: cap.release()
         if ser_sensores: ser_sensores.close()
         if ser_motores: ser_motores.close()
         print("\n>> Sistema detenido correctamente.")
