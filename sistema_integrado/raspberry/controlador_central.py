@@ -152,7 +152,7 @@ POSICIONES_ESCANEO  = [-340, -230, -115, 0, 115, 230, 340]  # Paradas de la cám
 ESPERA_MAX_POSICION = 1.5           # s máximos en cada parada si YOLO no responde
 GIRO_ESCANEO_DIR    = 'd'           # Hacia dónde gira el chasis entre barridos
 # --- Cámara fija ---
-CAMARA_FIJA         = True          # True: el script NUNCA mueve el stepper de la cámara (se centra a mano).
+CAMARA_FIJA         = False          # True: el script NUNCA mueve el stepper de la cámara (se centra a mano).
                                     # La búsqueda y el centrado se hacen solo girando el chasis.
 GIRO_ESCANEO_S      = 0.35          # Duración del giro del chasis entre miradas (CALIBRAR: ~30-40° con cámara fija)
 PAUSA_TRAS_GIRO_S   = 0.6           # Espera tras el giro para que el chasis se detenga por completo
