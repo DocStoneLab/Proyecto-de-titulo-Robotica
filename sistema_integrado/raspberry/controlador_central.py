@@ -118,8 +118,8 @@ INVERTIR_GIRO_CHASIS    = True
 # True si la barra HW-871 quedó montada al revés (invierte el orden [S1..S5] -> [S5..S1])
 INVERTIR_SENSORES_LINEA = False
 # Polaridad del HW-871. El script espera 1 = "veo la cinta" y 0 = "fuera de la cinta".
-# Pon True si los cuadros del panel se encienden FUERA de la cinta en vez de sobre ella.
-INVERTIR_LOGICA_LINEA   = False
+# True porque el HW-871 entrega 1 (se prende) con luz reflejada fuera de la cinta y 0 sobre la línea oscura.
+INVERTIR_LOGICA_LINEA   = True
 PESOS_SENSORES_LINEA    = (-2, -1, 0, 1, 2)  # Pesos para [S1..S5] (<0 izq, 0 centro, >0 der)
 TIEMPO_MAX_SIN_LINEA_S  = 2.0       # Seguidor de línea: si no ve la cinta más que esto, se detiene (REPOSO)
 
@@ -130,12 +130,17 @@ ANCHO_IMAGEN            = 640
 CENTRO_X_OBJETIVO       = 320
 MARGEN_CENTRO_PX        = 35        # Tolerancia en px para considerar centrada la mochila en cámara
 MARGEN_ALINEACION_PASOS = 25        # Tolerancia en pasos (~4.4°) para considerar alineado el chasis con la cámara
-DISTANCIA_OBJETIVO_CM   = 20        # Distancia en cm para detenerse ante el objetivo
+DISTANCIA_OBJETIVO_CM   = 20        # Distancia en cm para detenerse ante el objetivo (ultrasonido)
+# --- Condición de llegada al objetivo (cámara YOLO y/o ultrasonido) ---
+USAR_CAMARA_LLEGADA     = True      # True: frena y suena cuando el objeto se ve grande/cerca en la cámara
+USAR_ULTRASONIDO_LLEGADA = True     # True: también frena y suena si el ultrasonido mide <= DISTANCIA_OBJETIVO_CM
+UMBRAL_ALTURA_CERCA     = 0.65      # 65% de la altura de la imagen -> considerado cerca (sirve para bastón y mochila)
+UMBRAL_AREA_CERCA       = 0.30      # 30% del área total de la imagen -> considerado cerca
+FRAMES_CERCA_CAMARA     = 2         # Frames seguidos viendo el objeto cerca para confirmar llegada
 DURACION_PULSO_GIRO_S   = 0.09      # Duración MÁXIMA de cada pulso de giro del chasis al alinear con YOLO
 TIEMPO_PERDIDA_OBJETIVO = 4.5       # Segundos sin ver la mochila antes de retomar seguimiento de pista
 
 # --- Suavizado de movimiento y video (ajustables) ---
-VEL_GIRO_PCT              = 50      # PWM usado en giros 'a'/'d' (el avance 'w'/'s' usa velocidad_pwm_pct)
 DURACION_PULSO_MIN_S      = 0.04    # Pulso de giro más corto (cuando la mochila ya está casi centrada)
 ASENTAMIENTO_S            = 0.12    # Espera tras un movimiento antes de confiar en un frame nuevo
 VEL_STEPPER_PASOS_S       = 400     # Velocidad aprox. del 28BYJ-48 (pasos/s) para saber cuándo terminó de moverse
@@ -253,7 +258,8 @@ dir_stepper_barrido     = 1
 t_ultimo_barrido        = 0.0
 PASO_BARRIDO            = 5         # Pasos por incremento durante el barrido en pista (~0.9°)
 LIMITE_BARRIDO_PASOS    = 142       # ±25° de barrido suave (142 pasos del 28BYJ-48)
-info_mochila            = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0}
+info_mochila            = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0, 'altura_pct': 0.0, 'area_pct': 0.0, 'cerca_camara': False}
+frames_cerca_camara     = 0         # Frames consecutivos viendo el objetivo cerca por cámara
 ultimo_evento_teclado   = "Esperando tecla..."
 ultimo_evento_sistema   = "Sistema iniciado en REPOSO"
 t_ultima_deteccion      = 0.0       # Timestamp del último fotograma donde se vio la mochila
@@ -531,10 +537,9 @@ def enviar_motor(cmd, forzar=False):
     ahora = time.time()
     ultimo_comando_chasis = cmd
 
-    # Velocidad según el comando: giros más lentos; aproximación al objeto más lenta y en dos tramos
-    if cmd in ('a', 'd'):
-        pct_deseado = VEL_GIRO_PCT
-    elif cmd == 'w' and estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
+    # Velocidad según el comando: aproximación final por ultrasonido más lenta en dos tramos;
+    # el resto (avance 'w'/'s' y giros 'a'/'d') respeta velocidad_pwm_pct (+/-) sin resetear a 50%
+    if cmd == 'w' and estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
         pct_deseado = VEL_APROX_LENTA_PCT if distancia_frente < ZONA_LENTA_CM else VEL_APROXIMACION_PCT
     else:
         pct_deseado = velocidad_pwm_pct
@@ -716,17 +721,17 @@ def hilo_lectura_sensores():
                             alerta_sensores_mostrada = False
 
                             # Freno inmediato por ultrasonido sin esperar al hilo de cámara/YOLO
-                            if estado_actual in (EstadoSistema.AVANZANDO_A_MOCHILA,
-                                                 EstadoSistema.AVANZANDO_ULTRASONIDO):
+                            if USAR_ULTRASONIDO_LLEGADA and estado_actual in (EstadoSistema.AVANZANDO_A_MOCHILA,
+                                                                              EstadoSistema.AVANZANDO_ULTRASONIDO):
                                 if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
-                                    notificar_llegada_mochila()
+                                    notificar_llegada_mochila(f"Ultrasonido ({distancia_frente} cm <= {DISTANCIA_OBJETIVO_CM} cm)")
 
                         except ValueError:
                             pass
-                elif "EVT:OBJETIVO_10CM" in linea and estado_actual in (EstadoSistema.AVANZANDO_A_MOCHILA,
-                                                                         EstadoSistema.AVANZANDO_ULTRASONIDO):
+                elif USAR_ULTRASONIDO_LLEGADA and "EVT:OBJETIVO_10CM" in linea and estado_actual in (EstadoSistema.AVANZANDO_A_MOCHILA,
+                                                                                                     EstadoSistema.AVANZANDO_ULTRASONIDO):
                     # Antes se aceptaba en cualquier estado: algo a <10 cm en REPOSO o en pista disparaba la alerta
-                    notificar_llegada_mochila()
+                    notificar_llegada_mochila("Evento Arduino <= 10 cm")
 
                 if ser_sensores.in_waiting > 120:
                     ser_sensores.reset_input_buffer()
@@ -795,15 +800,15 @@ def hilo_control_navegacion():
             if not control_manual_activo:
                 enviar_motor(' ')
 
-        # 0. AVANZANDO_ULTRASONIDO: recto hacia el objeto, solo con el ultrasonido (YOLO no interviene)
+        # 0. AVANZANDO_ULTRASONIDO: recto hacia el objeto (se detiene por cámara y/o ultrasonido)
         elif estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
-            if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
-                notificar_llegada_mochila()
+            if USAR_ULTRASONIDO_LLEGADA and (0 < distancia_frente <= DISTANCIA_OBJETIVO_CM):
+                notificar_llegada_mochila(f"Ultrasonido ({distancia_frente} cm <= {DISTANCIA_OBJETIVO_CM} cm)")
             elif ahora - tiempo_avance_inicio > TIEMPO_MAX_AVANCE_S:
                 enviar_motor(' ', forzar=True)
                 estado_actual = EstadoSistema.REPOSO
-                log_evento(f"⚠️ No llegó a {DISTANCIA_OBJETIVO_CM} cm en {TIEMPO_MAX_AVANCE_S:.0f}s: REPOSO")
-            elif ahora - t_ultimo_tlm > TIEMPO_MAX_SIN_TLM_S:
+                log_evento(f"⚠️ No llegó al objetivo en {TIEMPO_MAX_AVANCE_S:.0f}s: REPOSO")
+            elif USAR_ULTRASONIDO_LLEGADA and not USAR_CAMARA_LLEGADA and (ahora - t_ultimo_tlm > TIEMPO_MAX_SIN_TLM_S):
                 enviar_motor(' ', forzar=True)
                 log_evento("⚠️ Sin datos del ultrasonido: avance en pausa")
             else:
@@ -861,8 +866,8 @@ def hilo_control_navegacion():
 
         # 4. Estado AVANZANDO_A_MOCHILA (Verificación continua de ultrasonido y pérdida de objetivo)
         elif estado_actual == EstadoSistema.AVANZANDO_A_MOCHILA:
-            if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
-                notificar_llegada_mochila()
+            if USAR_ULTRASONIDO_LLEGADA and (0 < distancia_frente <= DISTANCIA_OBJETIVO_CM):
+                notificar_llegada_mochila(f"Ultrasonido ({distancia_frente} cm <= {DISTANCIA_OBJETIVO_CM} cm)")
             elif ahora - t_ultima_deteccion > 1.2:
                 enviar_motor(' ')
                 if ahora - t_ultima_deteccion > TIEMPO_PERDIDA_OBJETIVO:
@@ -877,12 +882,13 @@ def hilo_control_navegacion():
 # ==========================================
 def iniciar_busqueda():
     global estado_actual, control_manual_activo, direccion_giro_inicial, giro_neto_segundos
-    global tiempo_avance_inicio, tiempo_avance_total
+    global tiempo_avance_inicio, tiempo_avance_total, frames_cerca_camara
     control_manual_activo  = False
     direccion_giro_inicial = ' '
     giro_neto_segundos     = 0.0
     tiempo_avance_inicio   = 0.0
     tiempo_avance_total    = 0.0
+    frames_cerca_camara    = 0
     log_evento("🚀 Búsqueda de mochila iniciada")
     threading.Thread(target=sonar_conexion, daemon=True).start()
     reiniciar_escaneo()
@@ -1272,15 +1278,17 @@ def hilo_teclado():
 # ==========================================
 # LÓGICA DE NAVEGACIÓN Y SONIDO
 # ==========================================
-def notificar_llegada_mochila():
-    global estado_actual, tiempo_avance_total
+def notificar_llegada_mochila(motivo=None):
+    global estado_actual, tiempo_avance_total, frames_cerca_camara
     if estado_actual == EstadoSistema.EN_OBJETIVO_SONIDO:
         return
     estado_actual = EstadoSistema.EN_OBJETIVO_SONIDO
+    frames_cerca_camara = 0
     enviar_motor(' ', forzar=True)
     if tiempo_avance_inicio > 0:
         tiempo_avance_total = time.time() - tiempo_avance_inicio
-    log_evento(f"🎯 Objetivo alcanzado (<= {DISTANCIA_OBJETIVO_CM} cm, medido {distancia_frente} cm)")
+    detalle = motivo if motivo else f"<= {DISTANCIA_OBJETIVO_CM} cm, medido {distancia_frente} cm"
+    log_evento(f"🎯 Objetivo alcanzado ({detalle})")
     centrar_camara()
     threading.Thread(target=sonar_alerta, daemon=True).start()
 
@@ -1469,8 +1477,10 @@ def renderizar_dashboard():
         tramo = f"LENTO {VEL_APROX_LENTA_PCT}%" if distancia_frente < ZONA_LENTA_CM else f"{VEL_APROXIMACION_PCT}%"
         vision_str = f"📏 Avance solo por ultrasonido: {distancia_frente} cm (meta {DISTANCIA_OBJETIVO_CM} cm, vel {tramo})"
     elif info_mochila['detectada']:
-        dir_err = "IZQUIERDA" if info_mochila['error_x'] < 0 else "DERECHA" if info_mochila['error_x'] > 0 else "CENTRADA"
-        vision_str = f"🎯 ENCONTRADA | X={info_mochila['center_x']}px | Error={info_mochila['error_x']:+d}px ({dir_err}) | Conf={info_mochila['conf']*100:.0f}%"
+        alt_p = int(round(info_mochila.get('altura_pct', 0.0) * 100))
+        area_p = int(round(info_mochila.get('area_pct', 0.0) * 100))
+        cerca_tag = " [CERCA]" if info_mochila.get('cerca_camara') else ""
+        vision_str = f"🎯 X={info_mochila['center_x']} Err={info_mochila['error_x']:+d}px | Alt={alt_p}% Área={area_p}%{cerca_tag}"
     else:
         if estado_actual == EstadoSistema.CENTRANDO:
             vision_str = f"🎯 Centrando (paso {cen_pasos}) - objeto fuera de imagen, girando {'DER' if cen_lado == 'd' else 'IZQ'}"
@@ -1482,6 +1492,19 @@ def renderizar_dashboard():
             vision_str = "⏸️ Sistema en reposo (esperando orden)"
         else:
             vision_str = "❌ No visible en este fotograma"
+
+    # 5B. Porcentaje de la imagen ocupado por el objetivo (siempre visible para calibrar cercanía)
+    if info_mochila['detectada']:
+        alt_p = info_mochila.get('altura_pct', 0.0) * 100.0
+        area_p = info_mochila.get('area_pct', 0.0) * 100.0
+        if alt_p == 0.0 and area_p == 0.0:
+            tam_str = "0.0% (reinicia/actualiza remote_yolo_script.py)"
+        else:
+            cerca_tag = " [CERCA]" if info_mochila.get('cerca_camara') else ""
+            tam_str = (f"Área {area_p:4.1f}%/{int(UMBRAL_AREA_CERCA*100)}% | "
+                       f"Alto {alt_p:4.1f}%/{int(UMBRAL_ALTURA_CERCA*100)}%{cerca_tag}")
+    else:
+        tam_str = "0.0% (sin objetivo en cámara)"
 
     top = "╔" + "═"*74 + "╗"
     div = "╠" + "═"*74 + "╣"
@@ -1505,6 +1528,7 @@ def renderizar_dashboard():
         make_box_row(f"⚙️ MOTORES CHASIS : {motor_desc} | Vel PWM: {velocidad_pwm_pct}%"),
         make_box_row(f"🎥 CÁMARA (PAN)   : {stepper_str}"),
         make_box_row(f"🎯 VISIÓN YOLO    : {vision_str}"),
+        make_box_row(f"📐 TAMAÑO OBJ     : {tam_str}"),
         make_box_row(f"🎤 VOZ ESCUCHADA  : {ultima_voz_escuchada}"),
         div,
         make_box_row(f"⌨️ ÚLTIMA ACCIÓN  : {ultimo_evento_teclado}"),
@@ -1577,7 +1601,7 @@ def hilo_captura_camara():
 def main():
     global estado_actual, running, tiempo_avance_inicio
     global alerta_servidor_mostrada
-    global info_mochila, t_ultima_deteccion, t_ultimo_track, t_captura_analizada, resultado_frame
+    global info_mochila, t_ultima_deteccion, t_ultimo_track, t_captura_analizada, resultado_frame, frames_cerca_camara
 
     # 1. Autodiagnóstico modular de inicio
     autodiagnostico_hardware()
@@ -1660,11 +1684,29 @@ def main():
                     conf = float(mochila.get('confidence', 0.0))
                     error_x  = center_x - centro_x_frame
 
+                    # Calcular tamaño relativo del objeto en la imagen para saber si está cerca por cámara
+                    alto_envio, ancho_envio = frame_envio.shape[:2]
+                    altura_pct = float(mochila.get('altura_pct', 0.0))
+                    area_pct   = float(mochila.get('area_pct', 0.0))
+                    if altura_pct == 0.0 and 'height' in mochila and alto_envio > 0:
+                        altura_pct = float(mochila['height']) / alto_envio
+                    if area_pct == 0.0 and 'width' in mochila and 'height' in mochila and ancho_envio > 0 and alto_envio > 0:
+                        area_pct = (float(mochila['width']) * float(mochila['height'])) / (ancho_envio * alto_envio)
+
+                    cerca_camara = (altura_pct >= UMBRAL_ALTURA_CERCA) or (area_pct >= UMBRAL_AREA_CERCA)
+                    if cerca_camara:
+                        frames_cerca_camara += 1
+                    else:
+                        frames_cerca_camara = 0
+
                     info_mochila = {
                         'detectada': True,
                         'center_x': center_x,
                         'error_x': error_x,
-                        'conf': conf
+                        'conf': conf,
+                        'altura_pct': altura_pct,
+                        'area_pct': area_pct,
+                        'cerca_camara': cerca_camara,
                     }
                     resultado_frame = (t_captura, True, error_x)
 
@@ -1672,8 +1714,18 @@ def main():
                     # Si no, su error_x ya no es válido y corregir con él produce sobregiro.
                     imagen_estable = t_captura >= t_imagen_estable
 
+                    # 0. Si está avanzando hacia el objetivo y la cámara confirma cercanía -> llegada inmediata
+                    if (USAR_CAMARA_LLEGADA
+                            and frames_cerca_camara >= FRAMES_CERCA_CAMARA
+                            and estado_actual in (EstadoSistema.AVANZANDO_ULTRASONIDO,
+                                                  EstadoSistema.AVANZANDO_A_MOCHILA,
+                                                  EstadoSistema.ALINEANDO_MOCHILA)):
+                        notificar_llegada_mochila(
+                            f"Cámara (Alt={int(altura_pct*100)}%, Área={int(area_pct*100)}%)"
+                        )
+
                     # 1. En REPOSO: solo la cámara sigue la mochila (sin mover las ruedas)
-                    if estado_actual == EstadoSistema.REPOSO:
+                    elif estado_actual == EstadoSistema.REPOSO:
                         if imagen_estable and abs(error_x) > 28 and (time.time() - t_ultimo_track >= 0.18):
                             t_ultimo_track = time.time()
                             steps_stepper = int(error_x * 0.07 * signo_tracking)
@@ -1707,7 +1759,7 @@ def main():
                         if not imagen_estable:
                             # Frame tomado en movimiento: no corregir; solo mantener el avance si ya íbamos.
                             if (estado_actual == EstadoSistema.AVANZANDO_A_MOCHILA
-                                    and not (0 < distancia_frente <= DISTANCIA_OBJETIVO_CM)):
+                                    and not (USAR_ULTRASONIDO_LLEGADA and 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM)):
                                 enviar_motor('w')
 
                         # Caso A: la cámara está girada respecto al chasis -> girar el chasis hacia ella
@@ -1746,12 +1798,13 @@ def main():
                                     tiempo_avance_inicio = time.time()
                                 log_evento("🎯 Mochila encarada: avanzando al objetivo")
 
-                            if 0 < distancia_frente <= DISTANCIA_OBJETIVO_CM:
-                                notificar_llegada_mochila()
+                            if USAR_ULTRASONIDO_LLEGADA and (0 < distancia_frente <= DISTANCIA_OBJETIVO_CM):
+                                notificar_llegada_mochila(f"Ultrasonido ({distancia_frente} cm <= {DISTANCIA_OBJETIVO_CM} cm)")
                             else:
                                 enviar_motor('w')
                 else:
-                    info_mochila = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0}
+                    frames_cerca_camara = 0
+                    info_mochila = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0, 'altura_pct': 0.0, 'area_pct': 0.0, 'cerca_camara': False}
                     resultado_frame = (t_captura, False, 0)
 
             except Exception as e:
