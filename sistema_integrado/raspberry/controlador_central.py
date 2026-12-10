@@ -114,15 +114,13 @@ BAUD_MOTORES    = 9600
 # Corrección de cableado: True si al enviar 'd' el robot gira a la IZQUIERDA (y 'a' a la derecha).
 # Se aplica en un solo lugar (enviar_motor), así teclas, escaneo, centrado y retorno quedan correctos.
 INVERTIR_GIRO_CHASIS    = True
-# True si los sensores de línea IZQ y DER están intercambiados (el seguidor de línea gira al lado equivocado)
+# --- Sensor de línea 5 canales HW-871 (S1=ExtIzq, S2=Izq, S3=Cen, S4=Der, S5=ExtDer) ---
+# True si la barra HW-871 quedó montada al revés (invierte el orden [S1..S5] -> [S5..S1])
 INVERTIR_SENSORES_LINEA = False
-# Polaridad de cada sensor de línea. El script espera 1 = "veo la cinta".
-# HW-201 (laterales, módulo de obstáculos) suele dar LOW al ver una superficie que refleja,
-# y el HW-511 (central, TCRT5000) puede venir con la lógica contraria según el fabricante.
-# Pon True en el sensor cuyo cuadro del panel se encienda FUERA de la cinta en vez de sobre ella.
-INVERTIR_LOGICA_IZQ     = False
-INVERTIR_LOGICA_CEN     = False
-INVERTIR_LOGICA_DER     = False
+# Polaridad del HW-871. El script espera 1 = "veo la cinta" y 0 = "fuera de la cinta".
+# Pon True si los cuadros del panel se encienden FUERA de la cinta en vez de sobre ella.
+INVERTIR_LOGICA_LINEA   = False
+PESOS_SENSORES_LINEA    = (-2, -1, 0, 1, 2)  # Pesos para [S1..S5] (<0 izq, 0 centro, >0 der)
 TIEMPO_MAX_SIN_LINEA_S  = 2.0       # Seguidor de línea: si no ve la cinta más que esto, se detiene (REPOSO)
 
 # Etiquetas que cuentan como objetivo (deben coincidir con model.names del servidor YOLO).
@@ -231,14 +229,13 @@ class EstadoSistema:
 
 estado_actual = EstadoSistema.REPOSO
 
-# Telemetría de sensores
+# Telemetría de sensores (HW-871 de 5 canales: [S1, S2, S3, S4, S5])
 distancia_frente     = 999
 historial_distancias = collections.deque(maxlen=5)
-linea_izq            = 0
-linea_cen            = 0
-linea_der            = 0
-t_sin_linea_desde    = 0.0          # Desde cuándo los 3 sensores no ven la cinta
-ultima_dir_linea     = 'w'          # Memoria del último lado de línea visto ('a' o 'd') para curvas
+sensores_linea       = [0, 0, 0, 0, 0]  # [S1=ExtIzq, S2=Izq, S3=Cen, S4=Der, S5=ExtDer]
+error_linea          = 0.0              # Promedio ponderado (-2.0 izq .. 0.0 centro .. +2.0 der)
+t_sin_linea_desde    = 0.0              # Desde cuándo los 5 sensores no ven la cinta
+ultima_dir_linea     = 'w'              # Memoria del último lado de línea visto ('a' o 'd') para curvas
 
 # Variables para interfaz en vivo (Dashboard)
 ultima_voz_escuchada    = "(esperando comando...)"
@@ -664,7 +661,7 @@ def centrar_camara():
 # HILO 1: LECTURA DE ARDUINO SENSORES (25 Hz)
 # ==========================================
 def hilo_lectura_sensores():
-    global distancia_frente, linea_izq, linea_cen, linea_der, ultima_dir_linea
+    global distancia_frente, sensores_linea, error_linea, ultima_dir_linea
     global running, alerta_sensores_mostrada, paquetes_sensores, t_ultimo_tlm
     while running:
         if ser_sensores and ser_sensores.is_open:
@@ -675,24 +672,33 @@ def hilo_lectura_sensores():
                     partes = linea[idx+4:].split(',')
                     if len(partes) >= 4:
                         try:
-                            dist_raw  = int(partes[0].strip())
-                            izq = 1 if int(partes[1].strip()) else 0
-                            cen = 1 if int(partes[2].strip()) else 0
-                            der = 1 if int(partes[3].strip()) else 0
-                            if INVERTIR_LOGICA_IZQ: izq = 1 - izq
-                            if INVERTIR_LOGICA_CEN: cen = 1 - cen
-                            if INVERTIR_LOGICA_DER: der = 1 - der
+                            dist_raw = int(partes[0].strip())
+                            if len(partes) >= 6:
+                                # Formato HW-871 (5 canales): TLM:<dist>,<s1>,<s2>,<s3>,<s4>,<s5>
+                                lecturas = [1 if int(partes[i].strip()) else 0 for i in range(1, 6)]
+                                if INVERTIR_LOGICA_LINEA:
+                                    lecturas = [1 - v for v in lecturas]
+                            else:
+                                # Compatibilidad con formato anterior de 3 sensores: [0, izq, cen, der, 0]
+                                tres = [1 if int(partes[i].strip()) else 0 for i in range(1, 4)]
+                                if INVERTIR_LOGICA_LINEA:
+                                    tres = [1 - v for v in tres]
+                                lecturas = [0, tres[0], tres[1], tres[2], 0]
                             if INVERTIR_SENSORES_LINEA:
-                                izq, der = der, izq
-                            linea_izq, linea_cen, linea_der = izq, cen, der
+                                lecturas.reverse()
+                            sensores_linea = lecturas
 
-                            # Recordar última desviación lateral para recuperar curvas si sale a (0,0,0)
-                            if linea_izq and not linea_der:
-                                ultima_dir_linea = 'a'
-                            elif linea_der and not linea_izq:
-                                ultima_dir_linea = 'd'
-                            elif linea_cen and not linea_izq and not linea_der:
-                                ultima_dir_linea = 'w'
+                            # Calcular error ponderado y recordar última desviación lateral para curvas
+                            activos = sum(lecturas)
+                            if activos > 0:
+                                err = sum(v * w for v, w in zip(lecturas, PESOS_SENSORES_LINEA)) / activos
+                                error_linea = err
+                                if err < 0:
+                                    ultima_dir_linea = 'a'
+                                elif err > 0:
+                                    ultima_dir_linea = 'd'
+                                elif lecturas[2]:
+                                    ultima_dir_linea = 'w'
 
                             # Filtro estabilizador de mediana contra rebotes y ruido acústico
                             if 0 < dist_raw < 400:
@@ -1301,7 +1307,7 @@ def ejecutar_maniobra_retorno():
         tiempo_max_rev = (tiempo_avance_total if tiempo_avance_total > 0 else 2.5) + 2.0
 
         while running and (time.time() - t_inicio_rev < tiempo_max_rev):
-            if linea_izq or linea_cen or linea_der:
+            if any(sensores_linea):
                 log_evento(">> [RETORNO] ¡Cinta detectada! Frenando.")
                 enviar_motor(' ', forzar=True)
                 break
@@ -1328,8 +1334,8 @@ def ejecutar_maniobra_retorno():
             enviar_motor(dir_contragiro, forzar=True)
             t_giro_ini = time.time()
             while running and (time.time() - t_giro_ini < duracion_contragiro):
-                # Si a mitad del contragiro el sensor central ya enganchó la cinta tras al menos 200ms, parar
-                if (time.time() - t_giro_ini > 0.20) and linea_cen:
+                # Si a mitad del contragiro el sensor central (S3) ya enganchó la cinta tras al menos 200ms, parar
+                if (time.time() - t_giro_ini > 0.20) and sensores_linea[2]:
                     break
                 time.sleep(0.02)
 
@@ -1346,23 +1352,25 @@ def ejecutar_maniobra_retorno():
 
 def ejecutar_seguimiento_linea():
     """
-    Lógica de seguimiento de pista a 50 Hz con memoria de última dirección lateral
-    para recuperar la cinta en curvas cerradas cuando los 3 sensores leen (0, 0, 0).
+    Lógica de seguimiento de pista a 50 Hz para barra HW-871 de 5 canales (S1..S5),
+    usando error ponderado y memoria de última dirección lateral para recuperar
+    curvas cerradas cuando los 5 sensores leen (0, 0, 0, 0, 0).
     """
     global t_sin_linea_desde, estado_actual
-    if linea_izq or linea_cen or linea_der:
-        t_sin_linea_desde = 0.0
+    s = sensores_linea
+    activos = sum(s)
 
-    if linea_cen and not linea_izq and not linea_der:
-        enviar_motor('w')
-    elif linea_izq and not linea_der:
-        enviar_motor('a')
-    elif linea_der and not linea_izq:
-        enviar_motor('d')
-    elif linea_izq and linea_der:
-        enviar_motor('w')          # (1,1,1) cruce o (1,0,1) bifurcación: seguir recto
+    if activos > 0:
+        t_sin_linea_desde = 0.0
+        err = sum(v * w for v, w in zip(s, PESOS_SENSORES_LINEA)) / activos
+        if err < 0:
+            enviar_motor('a')
+        elif err > 0:
+            enviar_motor('d')
+        else:
+            enviar_motor('w')          # Centrado (00100), cruce (11111 / 01110) o bifurcación (10001)
     else:
-        # Ningún sensor ve la línea (0,0,0): recuperar hacia el último borde detectado, con límite de tiempo
+        # Ningún sensor ve la línea (0,0,0,0,0): recuperar hacia el último borde detectado, con límite de tiempo
         ahora = time.time()
         if t_sin_linea_desde == 0.0:
             t_sin_linea_desde = ahora
@@ -1417,19 +1425,19 @@ def renderizar_dashboard():
     sim_mot = "✅" if hw_motores_ok else "❌"
     sim_srv = "✅" if hw_servidor_ok else "⚠️"
 
-    # 1. Sensores de línea (TCRT5000)
-    izq_sym = "■" if linea_izq else "□"
-    cen_sym = "■" if linea_cen else "□"
-    der_sym = "■" if linea_der else "□"
+    # 1. Sensor de línea 5 canales (HW-871: S1=ExtIzq .. S3=Cen .. S5=ExtDer)
+    s = sensores_linea
+    s_syms = " ".join("■" if v else "□" for v in s)
+    s_bits = "".join(str(v) for v in s)
 
     if paquetes_sensores > 0 and (time.time() - t_ultimo_tlm < 1.0):
-        flujo_str = f"Activo ({paquetes_sensores} lecturas)"
+        flujo_str = f"Activo ({paquetes_sensores})"
     elif paquetes_sensores > 0:
-        flujo_str = "⚠️ Pausado / Señal perdida"
+        flujo_str = "⚠️ Señal perdida"
     else:
-        flujo_str = "❌ Sin datos (Verifica USB/puerto)"
+        flujo_str = "❌ Sin datos (USB)"
 
-    linea_str = f"[{izq_sym} IZQ] [{cen_sym} CEN] [{der_sym} DER]  ({linea_izq},{linea_cen},{linea_der}) | {flujo_str}"
+    linea_str = f"HW-871 [{s_syms}] ({s_bits}) | {flujo_str}"
 
     # 2. Sensor Ultrasonido
     if distancia_frente <= DISTANCIA_OBJETIVO_CM:
