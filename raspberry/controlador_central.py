@@ -149,8 +149,18 @@ ANCHO_ENVIO_YOLO          = 640     # Ancho de la imagen enviada al servidor (64
 CALIDAD_JPEG_ENVIO        = 85      # Calidad JPEG enviada al servidor (70 = más liviano, 90 = más nítido)
 INTERVALO_BARRIDO_S       = 0.06    # Cada cuánto avanza el barrido de cámara (pasos chicos y frecuentes = más suave)
 
+# --- Búsqueda y modo de operación ---
+MODO_BUSQUEDA       = 'circuito'    # 'circuito' = cámara a la derecha + cuadrantes | 'escaneo' = barrer y girar | 'pista' = seguir línea y acercarse
+
+# --- Circuito por cuadrantes (MODO_BUSQUEDA = 'circuito') ---
+TOTAL_CUADRANTES          = 4       # Cantidad total de marcas transversales (cuadrantes) del circuito completo
+POS_CAMARA_DERECHA_PASOS  = 450     # Posición fija de cámara mirando a la derecha (+450 ≈ 79° der; usa -450 si gira al revés)
+COOLDOWN_CUADRANTE_S      = 1.0     # Tiempo mínimo entre dos marcas de cuadrante para evitar doble conteo
+LECTURAS_CRUCE_MIN        = 2       # Lecturas seguidas con los 5 sensores en cinta (raw 00000 -> 11111) para sumar cuadrante
+FRAMES_DETECCION_CIRCUITO = 2       # Frames seguidos viendo el objetivo para detenerse y reproducir el audio
+PAUSA_TRAS_AUDIO_S        = 0.5     # Pequeña pausa tras terminar el audio antes de reanudar el circuito
+
 # --- Búsqueda "mirar y luego girar" (ESCANEO) ---
-MODO_BUSQUEDA       = 'escaneo'     # 'escaneo' = barrer cámara y girar en el lugar | 'pista' = seguir la línea con barrido
 POSICIONES_ESCANEO  = [-340, -230, -115, 0, 115, 230, 340]  # Paradas de la cámara en pasos (±60°, ~20° entre paradas)
 ESPERA_MAX_POSICION = 1.5           # s máximos en cada parada si YOLO no responde
 GIRO_ESCANEO_DIR    = 'd'           # Hacia dónde gira el chasis entre barridos
@@ -222,6 +232,8 @@ TRIGGER_VOZ_PARAR = [
 # ==========================================
 class EstadoSistema:
     REPOSO               = "REPOSO"
+    RECORRIDO_CIRCUITO   = "RECORRIDO_CIRCUITO"
+    AVISO_EN_CIRCUITO    = "AVISO_EN_CIRCUITO"
     ESCANEO              = "ESCANEO"
     CENTRANDO            = "CENTRANDO"
     CENTRADO             = "CENTRADO"
@@ -241,6 +253,15 @@ sensores_linea       = [0, 0, 0, 0, 0]  # [S1=ExtIzq, S2=Izq, S3=Cen, S4=Der, S5
 error_linea          = 0.0              # Promedio ponderado (-2.0 izq .. 0.0 centro .. +2.0 der)
 t_sin_linea_desde    = 0.0              # Desde cuándo los 5 sensores no ven la cinta
 ultima_dir_linea     = 'w'              # Memoria del último lado de línea visto ('a' o 'd') para curvas
+
+# Estado del circuito por cuadrantes
+cuadrante_actual             = 0        # Contador de marcas transversales cruzadas (0 .. TOTAL_CUADRANTES)
+en_cruce_cuadrante           = False    # True mientras el robot sigue encima de una marca transversal
+lecturas_cruce_seguidas      = 0        # Lecturas consecutivas con los 5 sensores detectando cinta
+t_ultimo_cuadrante           = 0.0      # Timestamp del último incremento de cuadrante
+objetivo_encontrado_en_vuelta = False   # Evita reproducir el audio repetidamente sobre el mismo objetivo
+cuadrante_objetivo           = None     # Cuadrante donde se detectó el objetivo en la vuelta actual
+frames_det_circuito          = 0        # Frames consecutivos viendo el objetivo en RECORRIDO_CIRCUITO
 
 # Variables para interfaz en vivo (Dashboard)
 ultima_voz_escuchada    = "(esperando comando...)"
@@ -662,12 +683,21 @@ def centrar_camara():
     pos_stepper_actual = 0
     ultimo_comando_stepper = f"Centrado (0) (enviado a {puerto_motores_asignado})"
 
+def apuntar_camara_derecha():
+    """Deja la cámara apuntando a la derecha (POS_CAMARA_DERECHA_PASOS) para modo circuito."""
+    if CAMARA_FIJA:
+        return
+    delta = POS_CAMARA_DERECHA_PASOS - pos_stepper_actual
+    if delta != 0:
+        mover_stepper(delta)
+
 # ==========================================
 # HILO 1: LECTURA DE ARDUINO SENSORES (25 Hz)
 # ==========================================
 def hilo_lectura_sensores():
     global distancia_frente, sensores_linea, error_linea, ultima_dir_linea
     global running, alerta_sensores_mostrada, paquetes_sensores, t_ultimo_tlm
+    global estado_actual, cuadrante_actual, en_cruce_cuadrante, lecturas_cruce_seguidas, t_ultimo_cuadrante
     while running:
         if ser_sensores and ser_sensores.is_open:
             try:
@@ -704,6 +734,31 @@ def hilo_lectura_sensores():
                                     ultima_dir_linea = 'd'
                                 elif lecturas[2]:
                                     ultima_dir_linea = 'w'
+
+                            # Conteo de cuadrantes en modo circuito: los 5 sensores sobre cinta cruzada
+                            # (HW-871 raw 0,0,0,0,0 -> 1,1,1,1,1 tras INVERTIR_LOGICA_LINEA = True)
+                            if estado_actual == EstadoSistema.RECORRIDO_CIRCUITO:
+                                ahora_tlm = time.time()
+                                if all(lecturas):
+                                    lecturas_cruce_seguidas += 1
+                                    if (not en_cruce_cuadrante
+                                            and lecturas_cruce_seguidas >= LECTURAS_CRUCE_MIN
+                                            and (ahora_tlm - t_ultimo_cuadrante >= COOLDOWN_CUADRANTE_S)):
+                                        en_cruce_cuadrante = True
+                                        t_ultimo_cuadrante = ahora_tlm
+                                        cuadrante_actual += 1
+                                        if cuadrante_actual >= TOTAL_CUADRANTES:
+                                            enviar_motor(' ', forzar=True)
+                                            estado_actual = EstadoSistema.REPOSO
+                                            resumen = (f"Objetivo en C{cuadrante_objetivo}"
+                                                       if cuadrante_objetivo is not None else "Sin objetivo")
+                                            log_evento(f"🏁 Circuito completado ({cuadrante_actual}/{TOTAL_CUADRANTES}) - {resumen}")
+                                        else:
+                                            log_evento(f"📍 Cuadrante {cuadrante_actual}/{TOTAL_CUADRANTES}")
+                                else:
+                                    lecturas_cruce_seguidas = 0
+                                    if en_cruce_cuadrante and sum(lecturas) <= 3:
+                                        en_cruce_cuadrante = False
 
                             # Filtro estabilizador de mediana contra rebotes y ruido acústico
                             if 0 < dist_raw < 400:
@@ -800,6 +855,14 @@ def hilo_control_navegacion():
             if not control_manual_activo:
                 enviar_motor(' ')
 
+        # 1C. RECORRIDO_CIRCUITO: sigue la línea con HW-871, cámara fija a la derecha y cuenta cuadrantes
+        elif estado_actual == EstadoSistema.RECORRIDO_CIRCUITO:
+            ejecutar_seguimiento_linea()
+
+        # 1D. AVISO_EN_CIRCUITO: detenido reproduciendo audio tras detectar objetivo; luego reanuda circuito
+        elif estado_actual == EstadoSistema.AVISO_EN_CIRCUITO:
+            enviar_motor(' ')
+
         # 0. AVANZANDO_ULTRASONIDO: recto hacia el objeto (se detiene por cámara y/o ultrasonido)
         elif estado_actual == EstadoSistema.AVANZANDO_ULTRASONIDO:
             if USAR_ULTRASONIDO_LLEGADA and (0 < distancia_frente <= DISTANCIA_OBJETIVO_CM):
@@ -883,20 +946,59 @@ def hilo_control_navegacion():
 def iniciar_busqueda():
     global estado_actual, control_manual_activo, direccion_giro_inicial, giro_neto_segundos
     global tiempo_avance_inicio, tiempo_avance_total, frames_cerca_camara
-    control_manual_activo  = False
-    direccion_giro_inicial = ' '
-    giro_neto_segundos     = 0.0
-    tiempo_avance_inicio   = 0.0
-    tiempo_avance_total    = 0.0
-    frames_cerca_camara    = 0
-    log_evento("🚀 Búsqueda de mochila iniciada")
+    global cuadrante_actual, en_cruce_cuadrante, lecturas_cruce_seguidas, t_ultimo_cuadrante
+    global objetivo_encontrado_en_vuelta, cuadrante_objetivo, frames_det_circuito
+    control_manual_activo        = False
+    direccion_giro_inicial       = ' '
+    giro_neto_segundos           = 0.0
+    tiempo_avance_inicio         = 0.0
+    tiempo_avance_total          = 0.0
+    frames_cerca_camara          = 0
+    cuadrante_actual             = 0
+    en_cruce_cuadrante           = all(sensores_linea)  # Si parte encima de la marca inicial, no la cuenta al salir
+    lecturas_cruce_seguidas      = 0
+    t_ultimo_cuadrante           = time.time()
+    objetivo_encontrado_en_vuelta = False
+    cuadrante_objetivo           = None
+    frames_det_circuito          = 0
+    if MODO_BUSQUEDA == 'circuito':
+        apuntar_camara_derecha()
+        log_evento(f"🚀 Recorrido de circuito iniciado (0/{TOTAL_CUADRANTES} cuadrantes)")
+    else:
+        log_evento("🚀 Búsqueda de mochila iniciada")
     threading.Thread(target=sonar_conexion, daemon=True).start()
     reiniciar_escaneo()
     estado_actual = estado_busqueda()
 
 def estado_busqueda():
     """Estado de búsqueda según MODO_BUSQUEDA."""
+    if MODO_BUSQUEDA == 'circuito':
+        return EstadoSistema.RECORRIDO_CIRCUITO
     return EstadoSistema.ESCANEO if MODO_BUSQUEDA == 'escaneo' else EstadoSistema.SEGUIR_PISTA
+
+def activar_aviso_en_circuito():
+    """Detiene el robot, reproduce el audio de alerta y luego reanuda el circuito hasta el inicio."""
+    global estado_actual, objetivo_encontrado_en_vuelta, cuadrante_objetivo, frames_det_circuito
+    if estado_actual != EstadoSistema.RECORRIDO_CIRCUITO:
+        return
+    objetivo_encontrado_en_vuelta = True
+    cuadrante_objetivo = cuadrante_actual
+    frames_det_circuito = 0
+    estado_actual = EstadoSistema.AVISO_EN_CIRCUITO
+    enviar_motor(' ', forzar=True)
+    log_evento(f"🎯 Objetivo visto en cuadrante {cuadrante_actual}/{TOTAL_CUADRANTES}! Reproduciendo audio...")
+
+    def _sonar_y_continuar():
+        global estado_actual
+        try:
+            sonar_alerta()
+            time.sleep(PAUSA_TRAS_AUDIO_S)
+        finally:
+            if running and estado_actual == EstadoSistema.AVISO_EN_CIRCUITO:
+                estado_actual = EstadoSistema.RECORRIDO_CIRCUITO
+                log_evento(f"▶️ Continuando circuito hacia el inicio ({cuadrante_actual}/{TOTAL_CUADRANTES})")
+
+    threading.Thread(target=_sonar_y_continuar, daemon=True).start()
 
 def reiniciar_escaneo():
     global esc_fase, esc_idx, esc_objetivo, esc_giros, esc_posiciones
@@ -1118,6 +1220,8 @@ def hilo_reconocimiento_voz():
 
             # 2. En cualquier momento de la búsqueda o en el objetivo: escuchar 'listo', 'para', 'stop'
             elif estado_actual in [
+                EstadoSistema.RECORRIDO_CIRCUITO,
+                EstadoSistema.AVISO_EN_CIRCUITO,
                 EstadoSistema.ESCANEO,
                 EstadoSistema.CENTRANDO,
                 EstadoSistema.CENTRADO,
@@ -1486,6 +1590,10 @@ def renderizar_dashboard():
             vision_str = f"🎯 Centrando (paso {cen_pasos}) - objeto fuera de imagen, girando {'DER' if cen_lado == 'd' else 'IZQ'}"
         elif estado_actual == EstadoSistema.ESCANEO:
             vision_str = f"🔍 Escaneando... (parada {min(esc_idx + 1, len(esc_posiciones))}/{len(esc_posiciones)}, giros {esc_giros}/{MAX_GIROS_ESCANEO})"
+        elif estado_actual == EstadoSistema.RECORRIDO_CIRCUITO:
+            vision_str = f"🔍 Recorriendo circuito (cámara derecha, cuadrante {cuadrante_actual}/{TOTAL_CUADRANTES})"
+        elif estado_actual == EstadoSistema.AVISO_EN_CIRCUITO:
+            vision_str = f"🔔 Objetivo en C{cuadrante_objetivo}: reproduciendo audio..."
         elif estado_actual == EstadoSistema.SEGUIR_PISTA:
             vision_str = "🔍 Buscando... (Barrido de cámara ±25°)"
         elif estado_actual == EstadoSistema.REPOSO:
@@ -1506,6 +1614,11 @@ def renderizar_dashboard():
     else:
         tam_str = "0.0% (sin objetivo en cámara)"
 
+    # 5C. Cuadrante actual del circuito
+    obj_cuad_str = f"Visto en C{cuadrante_objetivo}" if cuadrante_objetivo is not None else "Pendiente"
+    cruce_tag = " [CRUCE]" if en_cruce_cuadrante else ""
+    cuadrante_str = f"{cuadrante_actual} / {TOTAL_CUADRANTES}{cruce_tag} | Objetivo: {obj_cuad_str}"
+
     top = "╔" + "═"*74 + "╗"
     div = "╠" + "═"*74 + "╣"
     bot = "╚" + "═"*74 + "╝"
@@ -1524,6 +1637,7 @@ def renderizar_dashboard():
         make_box_row(f"   [{sim_srv}] SERVIDOR YOLO    : {msg_servidor}"),
         div,
         make_box_row(f"📡 SENSORES LÍNEA : {linea_str}"),
+        make_box_row(f"🧭 CUADRANTE      : {cuadrante_str}"),
         make_box_row(f"📏 ULTRASONIDO    : {dist_str}"),
         make_box_row(f"⚙️ MOTORES CHASIS : {motor_desc} | Vel PWM: {velocidad_pwm_pct}%"),
         make_box_row(f"🎥 CÁMARA (PAN)   : {stepper_str}"),
@@ -1601,10 +1715,14 @@ def hilo_captura_camara():
 def main():
     global estado_actual, running, tiempo_avance_inicio
     global alerta_servidor_mostrada
-    global info_mochila, t_ultima_deteccion, t_ultimo_track, t_captura_analizada, resultado_frame, frames_cerca_camara
+    global info_mochila, t_ultima_deteccion, t_ultimo_track, t_captura_analizada, resultado_frame, frames_cerca_camara, frames_det_circuito
 
     # 1. Autodiagnóstico modular de inicio
     autodiagnostico_hardware()
+
+    # Si arrancamos en modo circuito, dejar la cámara mirando a la derecha desde el inicio
+    if MODO_BUSQUEDA == 'circuito':
+        apuntar_camara_derecha()
 
     # 2. Iniciar hilos independientes (Cámara, Sensores, Motores, Control 50 Hz, Voz, Teclado, Dashboard)
     threading.Thread(target=hilo_captura_camara, daemon=True).start()
@@ -1714,8 +1832,20 @@ def main():
                     # Si no, su error_x ya no es válido y corregir con él produce sobregiro.
                     imagen_estable = t_captura >= t_imagen_estable
 
+                    # 0A. En RECORRIDO_CIRCUITO: al detectar el objetivo con la cámara a la derecha,
+                    #     parar, reproducir el audio y continuar el circuito hasta volver al inicio
+                    if estado_actual == EstadoSistema.RECORRIDO_CIRCUITO:
+                        if not objetivo_encontrado_en_vuelta:
+                            frames_det_circuito += 1
+                            if frames_det_circuito >= FRAMES_DETECCION_CIRCUITO:
+                                activar_aviso_en_circuito()
+
+                    # 0B. En AVISO_EN_CIRCUITO: esperar a que termine el audio
+                    elif estado_actual == EstadoSistema.AVISO_EN_CIRCUITO:
+                        pass
+
                     # 0. Si está avanzando hacia el objetivo y la cámara confirma cercanía -> llegada inmediata
-                    if (USAR_CAMARA_LLEGADA
+                    elif (USAR_CAMARA_LLEGADA
                             and frames_cerca_camara >= FRAMES_CERCA_CAMARA
                             and estado_actual in (EstadoSistema.AVANZANDO_ULTRASONIDO,
                                                   EstadoSistema.AVANZANDO_A_MOCHILA,
@@ -1724,9 +1854,9 @@ def main():
                             f"Cámara (Alt={int(altura_pct*100)}%, Área={int(area_pct*100)}%)"
                         )
 
-                    # 1. En REPOSO: solo la cámara sigue la mochila (sin mover las ruedas)
+                    # 1. En REPOSO: solo la cámara sigue la mochila (desactivado en modo circuito para mantenerla a la derecha)
                     elif estado_actual == EstadoSistema.REPOSO:
-                        if imagen_estable and abs(error_x) > 28 and (time.time() - t_ultimo_track >= 0.18):
+                        if MODO_BUSQUEDA != 'circuito' and imagen_estable and abs(error_x) > 28 and (time.time() - t_ultimo_track >= 0.18):
                             t_ultimo_track = time.time()
                             steps_stepper = int(error_x * 0.07 * signo_tracking)
                             if steps_stepper == 0:
@@ -1804,6 +1934,7 @@ def main():
                                 enviar_motor('w')
                 else:
                     frames_cerca_camara = 0
+                    frames_det_circuito = 0
                     info_mochila = {'detectada': False, 'center_x': 0, 'error_x': 0, 'conf': 0.0, 'altura_pct': 0.0, 'area_pct': 0.0, 'cerca_camara': False}
                     resultado_frame = (t_captura, False, 0)
 
