@@ -64,13 +64,11 @@ PAUSA_TRAS_AUDIO_S        = 0.5   # Pausa breve tras el audio antes de reanudar 
 # COMANDOS DE VOZ (es-CL)
 # ==========================================
 TRIGGER_VOZ_BUSCAR = [
-    "donde esta la mochila",
-    "dónde está la mochila",
-    "busca la mochila",
-    "buscar mochila",
-    "donde esta mi mochila",
-    "dónde está mi mochila",
-    "encuentra la mochila",
+    "iniciar busqueda",
+    "donde esta el bastón",
+    "busca el bastón",
+    "localizar bastón",
+    "buscar",
 ]
 
 TRIGGER_VOZ_PARAR = [
