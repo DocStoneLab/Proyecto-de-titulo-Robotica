@@ -9,6 +9,7 @@ import os
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 import cv2
@@ -17,7 +18,7 @@ import serial
 import speech_recognition as sr
 
 import config
-from alert_sound import MAC_PARLANTE
+from alert_sound import MAC_PARLANTE, sonar_pitido_cuadrante
 from estado import EstadoRobot, EstadoSistema
 
 # Referencia global para evitar que el garbage collector libere el callback C de ALSA
@@ -369,6 +370,8 @@ def _procesar_telemetria(estado: EstadoRobot, linea: str):
                 estado.t_ultimo_cuadrante = ahora_tlm
                 estado.t_ultimo_sensor_linea = [0.0, 0.0, 0.0, 0.0, 0.0]
                 estado.cuadrante_actual += 1
+                if config.PITIDO_CUADRANTE:
+                    threading.Thread(target=sonar_pitido_cuadrante, daemon=True).start()
                 if estado.cuadrante_actual > estado.total_cuadrantes:
                     estado.cuadrante_actual = estado.total_cuadrantes
                     enviar_motor(estado, ' ', forzar=True)

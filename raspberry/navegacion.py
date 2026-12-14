@@ -59,10 +59,13 @@ def activar_aviso_en_circuito(estado: EstadoRobot):
         try:
             sonar_alerta()
             if config.ANUNCIAR_CUADRANTE_VOZ and estado.cuadrante_objetivo is not None:
-                anunciar_cuadrante(estado.cuadrante_objetivo)
+                ok_voz = anunciar_cuadrante(estado.cuadrante_objetivo)
+                if not ok_voz:
+                    estado.log_evento("⚠️ Sin voz TTS (instala en la RPi: sudo apt install espeak-ng)")
             time.sleep(config.PAUSA_TRAS_AUDIO_S)
         finally:
             if estado.running and estado.estado == EstadoSistema.AVISO_EN_CIRCUITO:
+                estado.t_sin_linea_desde = 0.0  # No contar el tiempo detenido durante el audio como pérdida de cinta
                 estado.estado = EstadoSistema.RECORRIDO_CIRCUITO
                 estado.log_evento(
                     f"▶️ Continuando circuito hacia el inicio (Cuadrante {estado.cuadrante_actual}/{estado.total_cuadrantes})"
@@ -102,7 +105,7 @@ def ejecutar_seguimiento_linea(estado: EstadoRobot):
         elif sin_linea_s < config.TIEMPO_GRACIA_RECTO_SIN_LINEA_S and estado.ultima_dir_linea == 'w':
             enviar_motor(estado, 'w')
         else:
-            # Buscar la línea girando hacia el último lado donde se vio cinta (evita seguir recto fuera de pista)
+            # Buscar la línea girando hacia el último lado donde se vio cinta
             enviar_motor(estado, estado.ultima_dir_lateral)
 
 
