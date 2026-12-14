@@ -15,8 +15,13 @@ def iniciar_circuito(estado: EstadoRobot):
     """Inicia una vuelta completa del circuito desde el Cuadrante 1."""
     estado.control_manual_activo         = False
     estado.cuadrante_actual              = 1
-    estado.en_cruce_cuadrante            = all(estado.sensores_linea)  # Evita contar la marca de partida al salir
+    estado.en_cruce_cuadrante            = all(estado.sensores_linea) or (
+        estado.sensores_linea[0] == 1
+        and estado.sensores_linea[4] == 1
+        and sum(estado.sensores_linea) >= config.CRUCE_SENSORES_SIMULTANEOS
+    )  # Evita contar la marca de partida al salir
     estado.lecturas_cruce_seguidas       = 0
+    estado.t_ultimo_sensor_linea         = [0.0, 0.0, 0.0, 0.0, 0.0]
     estado.t_ultimo_cuadrante            = time.time()
     estado.t_sin_linea_desde             = 0.0
     estado.objetivo_encontrado_en_vuelta = False
@@ -67,32 +72,42 @@ def activar_aviso_en_circuito(estado: EstadoRobot):
 
 
 def ejecutar_seguimiento_linea(estado: EstadoRobot):
-    """Seguimiento de pista a 50 Hz para barra HW-871 de 5 canales (S1..S5)."""
+    """Seguimiento de pista a 100 Hz para barra HW-871 de 5 canales (S1..S5)."""
     s = estado.sensores_linea
     activos = sum(s)
 
     if activos > 0:
         estado.t_sin_linea_desde = 0.0
+        # Al cruzar una intersección (4+ sensores o ambos extremos S1 y S5 activos),
+        # seguir recto para no girar encima del cruce y permitir que los 5 sensores lo lean limpio.
+        if activos >= 4 or (s[0] and s[4]):
+            enviar_motor(estado, 'w')
+            return
+
         err = sum(v * w for v, w in zip(s, config.PESOS_SENSORES_LINEA)) / activos
         if err < 0:
             enviar_motor(estado, 'a')
         elif err > 0:
             enviar_motor(estado, 'd')
         else:
-            enviar_motor(estado, 'w')  # Centrado (00100), cruce (11111 / 01110) o bifurcación (10001)
+            enviar_motor(estado, 'w')  # Centrado (00100 / 01110)
     else:
         ahora = time.time()
         if estado.t_sin_linea_desde == 0.0:
             estado.t_sin_linea_desde = ahora
-        if ahora - estado.t_sin_linea_desde > config.TIEMPO_MAX_SIN_LINEA_S:
+        sin_linea_s = ahora - estado.t_sin_linea_desde
+        if sin_linea_s > config.TIEMPO_MAX_SIN_LINEA_S:
             estado.t_sin_linea_desde = 0.0
             detener_robot(estado, f"⚠️ Cinta perdida por más de {config.TIEMPO_MAX_SIN_LINEA_S:.0f}s: REPOSO")
+        elif sin_linea_s < config.TIEMPO_GRACIA_RECTO_SIN_LINEA_S and estado.ultima_dir_linea == 'w':
+            enviar_motor(estado, 'w')
         else:
-            enviar_motor(estado, estado.ultima_dir_linea)
+            # Buscar la línea girando hacia el último lado donde se vio cinta (evita seguir recto fuera de pista)
+            enviar_motor(estado, estado.ultima_dir_lateral)
 
 
 def hilo_control_navegacion(estado: EstadoRobot):
-    """Lazo de control a 50 Hz (cada 20 ms), independiente de la latencia de cámara/YOLO."""
+    """Lazo de control a 100 Hz (cada 10 ms), sincronizado con la telemetría de sensores."""
     while estado.running:
         if estado.estado == EstadoSistema.REPOSO:
             if not estado.control_manual_activo:
@@ -101,4 +116,4 @@ def hilo_control_navegacion(estado: EstadoRobot):
             ejecutar_seguimiento_linea(estado)
         elif estado.estado == EstadoSistema.AVISO_EN_CIRCUITO:
             enviar_motor(estado, ' ')
-        time.sleep(0.02)
+        time.sleep(0.01)

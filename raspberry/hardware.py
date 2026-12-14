@@ -324,28 +324,50 @@ def _procesar_telemetria(estado: EstadoRobot, linea: str):
         lecturas.reverse()
     estado.sensores_linea = lecturas
 
+    ahora_tlm = time.time()
+    for i, val in enumerate(lecturas):
+        if val:
+            estado.t_ultimo_sensor_linea[i] = ahora_tlm
+
     # Error ponderado y última dirección lateral para recuperar curvas
     activos = sum(lecturas)
     if activos > 0:
         err = sum(v * w for v, w in zip(lecturas, config.PESOS_SENSORES_LINEA)) / activos
         estado.error_linea = err
-        if err < 0:
-            estado.ultima_dir_linea = 'a'
-        elif err > 0:
-            estado.ultima_dir_linea = 'd'
-        elif lecturas[2]:
-            estado.ultima_dir_linea = 'w'
+        if activos < 4 and not (lecturas[0] and lecturas[4]):
+            if err < 0:
+                estado.ultima_dir_linea = 'a'
+                estado.ultima_dir_lateral = 'a'
+            elif err > 0:
+                estado.ultima_dir_linea = 'd'
+                estado.ultima_dir_lateral = 'd'
+            elif lecturas[2]:
+                estado.ultima_dir_linea = 'w'
 
-    # Conteo de cruces de cuadrante en RECORRIDO_CIRCUITO (5 sensores sobre cinta -> 11111)
+    # Conteo robusto de cruces de cuadrante en RECORRIDO_CIRCUITO:
+    # 1) Los 5 sensores activos simultáneamente (11111)
+    # 2) Ambos extremos (S1 y S5) activos con al menos CRUCE_SENSORES_SIMULTANEOS (ej. 11011 por reflejo)
+    # 3) Los 5 sensores activados dentro de VENTANA_CRUCE_S (180 ms) con >= 3 activos ahora (cruce en diagonal)
     if estado.estado == EstadoSistema.RECORRIDO_CIRCUITO:
-        ahora_tlm = time.time()
-        if all(lecturas):
+        todos_en_ventana = all(
+            (ahora_tlm - t_s) <= config.VENTANA_CRUCE_S
+            for t_s in estado.t_ultimo_sensor_linea
+        )
+        extremos_con_cruce = (
+            lecturas[0] == 1
+            and lecturas[4] == 1
+            and activos >= config.CRUCE_SENSORES_SIMULTANEOS
+        )
+        es_cruce = all(lecturas) or extremos_con_cruce or (todos_en_ventana and activos >= 3)
+
+        if es_cruce:
             estado.lecturas_cruce_seguidas += 1
             if (not estado.en_cruce_cuadrante
                     and estado.lecturas_cruce_seguidas >= config.LECTURAS_CRUCE_MIN
                     and (ahora_tlm - estado.t_ultimo_cuadrante >= config.COOLDOWN_CUADRANTE_S)):
                 estado.en_cruce_cuadrante = True
                 estado.t_ultimo_cuadrante = ahora_tlm
+                estado.t_ultimo_sensor_linea = [0.0, 0.0, 0.0, 0.0, 0.0]
                 estado.cuadrante_actual += 1
                 if estado.cuadrante_actual > estado.total_cuadrantes:
                     estado.cuadrante_actual = estado.total_cuadrantes
@@ -360,7 +382,7 @@ def _procesar_telemetria(estado: EstadoRobot, linea: str):
                     estado.log_evento(f"📍 Entrando a Cuadrante {estado.cuadrante_actual}/{estado.total_cuadrantes}")
         else:
             estado.lecturas_cruce_seguidas = 0
-            if estado.en_cruce_cuadrante and activos <= 3:
+            if estado.en_cruce_cuadrante and activos <= 2 and not (lecturas[0] and lecturas[4]):
                 estado.en_cruce_cuadrante = False
 
     # Filtro de mediana para ultrasonido
@@ -389,11 +411,11 @@ def hilo_lectura_sensores(estado: EstadoRobot):
                         _procesar_telemetria(estado, linea)
                     except ValueError:
                         pass
-                if estado.ser_sensores.in_waiting > 120:
+                if estado.ser_sensores.in_waiting > 256:
                     estado.ser_sensores.reset_input_buffer()
             except Exception:
                 estado.alerta_sensores_mostrada = True
-        time.sleep(0.005)
+        time.sleep(0.002)
 
 
 def hilo_lectura_motores(estado: EstadoRobot):

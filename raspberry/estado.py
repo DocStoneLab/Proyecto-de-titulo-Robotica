@@ -38,9 +38,11 @@ class EstadoRobot:
     distancia_frente: int = 999
     historial_distancias: collections.deque = field(default_factory=lambda: collections.deque(maxlen=5))
     sensores_linea: list = field(default_factory=lambda: [0, 0, 0, 0, 0])
+    t_ultimo_sensor_linea: list = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
     error_linea: float = 0.0
     t_sin_linea_desde: float = 0.0
     ultima_dir_linea: str = 'w'
+    ultima_dir_lateral: str = 'd'
     paquetes_sensores: int = 0
     t_ultimo_tlm: float = 0.0
 

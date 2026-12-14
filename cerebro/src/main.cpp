@@ -14,7 +14,9 @@ const int linePinS3     = A2; // Centro
 const int linePinS4     = A3; // Derecho
 const int linePinS5     = A4; // Extremo Derecho
 
-const unsigned long TIMEOUT_US = 6000; // ~100 cm de alcance maximo en ultrasonido
+const unsigned long TIMEOUT_US        = 6000; // ~100 cm de alcance maximo en ultrasonido
+const unsigned long INTERVALO_TLM_MS  = 10;   // 100 Hz para lectura rapida de linea y cruces
+const unsigned long INTERVALO_US_MS   = 60;   // ~16 Hz para ultrasonido (evita crosstalk del HC-SR04)
 
 // Variables de sensado
 int16_t distFrente = 999;
@@ -52,15 +54,22 @@ void leer_entorno() {
   lineaS5 = digitalRead(linePinS5);
 }
 
-// Envío de telemetría a Raspberry Pi cada 40 ms (25 Hz)
-// Se mide el ultrasonido al mismo ritmo (40 ms) para evitar rebote acústico (crosstalk)
-// ya que el HC-SR04 requiere mínimo ~30-50 ms entre disparos para disipar ecos secundarios.
+// Envío de telemetría a Raspberry Pi cada 10 ms (100 Hz) para no perder cruces ni curvas.
+// El ultrasonido HC-SR04 se mide de forma desacoplada cada 60 ms para evitar rebote acústico
+// (crosstalk) sin frenar el muestreo de los 5 sensores de línea.
 void actualizarSensoresYTelemetria() {
-  static unsigned long ultimaActualizacion = 0;
-  if (millis() - ultimaActualizacion >= 40) {
-    ultimaActualizacion = millis();
+  static unsigned long ultimaActualizacionTlm = 0;
+  static unsigned long ultimaActualizacionUs  = 0;
+  unsigned long ahora = millis();
 
-    medir_distancias();
+  if (ahora - ultimaActualizacionTlm >= INTERVALO_TLM_MS) {
+    ultimaActualizacionTlm = ahora;
+
+    if (ahora - ultimaActualizacionUs >= INTERVALO_US_MS) {
+      ultimaActualizacionUs = ahora;
+      medir_distancias();
+    }
+
     leer_entorno();
 
     // Formato de telemetría HW-871 (5 canales): TLM:<distancia_cm>,<s1>,<s2>,<s3>,<s4>,<s5>

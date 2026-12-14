@@ -36,9 +36,10 @@ INVERTIR_GIRO_CHASIS    = True
 INVERTIR_SENSORES_LINEA = False
 # Polaridad del HW-871: True porque entrega 1 fuera de la cinta (luz reflejada) y 0 sobre la cinta oscura
 INVERTIR_LOGICA_LINEA   = True
-PESOS_SENSORES_LINEA    = (-2, -1, 0, 1, 2)  # Pesos para [S1..S5] (<0 izq, 0 centro, >0 der)
-TIEMPO_MAX_SIN_LINEA_S  = 2.0                # Si pierde la cinta más que esto, frena (REPOSO)
-VELOCIDAD_PWM_INICIAL   = 60                 # Sincronizado con VELOCIDAD_NORMAL (60%) en Arduino Motores
+PESOS_SENSORES_LINEA            = (-2, -1, 0, 1, 2)  # Pesos para [S1..S5] (<0 izq, 0 centro, >0 der)
+TIEMPO_MAX_SIN_LINEA_S          = 2.0                # Si pierde la cinta más que esto, frena (REPOSO)
+TIEMPO_GRACIA_RECTO_SIN_LINEA_S = 0.08               # Breve gracia recta (80 ms) ante reflejos/cortes antes de buscar girando
+VELOCIDAD_PWM_INICIAL           = 60                 # Sincronizado con VELOCIDAD_NORMAL (60%) en Arduino Motores
 DISTANCIA_OBJETIVO_CM   = 20                 # Umbral visual de alerta en el dashboard para ultrasonido
 
 # ==========================================
@@ -52,9 +53,11 @@ CALIDAD_JPEG_ENVIO = 85   # 70 = más liviano, 90 = más nítido
 # ==========================================
 # CIRCUITO POR CUADRANTES
 # ==========================================
-TOTAL_CUADRANTES          = 4     # Cantidad inicial de cuadrantes (editable en vivo con 'n' + número + Enter)
-COOLDOWN_CUADRANTE_S      = 1.0   # Tiempo mínimo entre cruces para evitar doble conteo
-LECTURAS_CRUCE_MIN        = 2     # Lecturas seguidas con los 5 sensores en cinta (raw 00000 -> 11111)
+TOTAL_CUADRANTES           = 4     # Cantidad inicial de cuadrantes (editable en vivo con 'n' + número + Enter)
+COOLDOWN_CUADRANTE_S       = 1.0   # Tiempo mínimo entre cruces para evitar doble conteo
+LECTURAS_CRUCE_MIN         = 2     # Lecturas seguidas de cruce (a 100 Hz = 20 ms) para filtrar ruido puntual
+VENTANA_CRUCE_S            = 0.18  # Ventana (180 ms) para aceptar que los 5 sensores pasen por el cruce aunque el robot entre chueco
+CRUCE_SENSORES_SIMULTANEOS = 4     # Mínimo de sensores simultáneos (con extremos S1 y S5 activos) para validar cruce aunque falle 1 canal central
 MARGEN_CENTRO_CIRCUITO_PX = 100   # Tolerancia horizontal (±px desde el centro de 640px) para detenerse
 FRAMES_DETECCION_CIRCUITO = 2     # Frames seguidos viendo el objetivo centrado para activar el aviso
 ANUNCIAR_CUADRANTE_VOZ    = True  # True: tras el sonido de alerta anuncia el cuadrante con espeak
@@ -64,11 +67,13 @@ PAUSA_TRAS_AUDIO_S        = 0.5   # Pausa breve tras el audio antes de reanudar 
 # COMANDOS DE VOZ (es-CL)
 # ==========================================
 TRIGGER_VOZ_BUSCAR = [
-    "iniciar busqueda",
-    "donde esta el bastón",
-    "busca el bastón",
-    "localizar bastón",
-    "buscar",
+    "donde esta la mochila",
+    "dónde está la mochila",
+    "busca la mochila",
+    "buscar mochila",
+    "donde esta mi mochila",
+    "dónde está mi mochila",
+    "encuentra la mochila",
 ]
 
 TRIGGER_VOZ_PARAR = [
