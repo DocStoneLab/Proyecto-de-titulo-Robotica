@@ -22,7 +22,7 @@ def obtener_carpetas_audios():
     priorizando la carpeta 'Audios' del repositorio actual y rutas en la Raspberry Pi.
     """
     dir_actual = os.path.dirname(os.path.abspath(__file__))
-    raiz_proyecto = os.path.abspath(os.path.join(dir_actual, "..", ".."))
+    raiz_proyecto = os.path.abspath(os.path.join(dir_actual, ".."))
     candidatas = [
         os.path.join(raiz_proyecto, "Audios"),
         os.path.join(dir_actual, "Audios"),
@@ -201,6 +201,28 @@ def sonar_alerta():
     # Fallback si aún no hay un segundo audio en Audios
     _log_audio(">> [AUDIO] No se encontró audio de llegada en 'Audios/'. Emitiendo señal acústica...")
     _emitir_fallback("Mochila alcanzada")
+
+
+def anunciar_cuadrante(numero_cuadrante):
+    """
+    Anuncia por parlante el cuadrante donde se detectó el objetivo usando espeak (TTS offline).
+    Funciona dinámicamente para cualquier número de cuadrantes.
+    """
+    asegurar_conexion_bluetooth()
+    texto = f"Objetivo en el cuadrante {numero_cuadrante}"
+    for cmd_tts in (["espeak", "-v", "es", texto], ["espeak-ng", "-v", "es", texto]):
+        try:
+            res = subprocess.run(
+                cmd_tts,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8
+            )
+            if res.returncode == 0:
+                return True
+        except Exception:
+            pass
+    return False
 
 if __name__ == "__main__":
     print(f"Carpetas de audios detectadas: {obtener_carpetas_audios()}")

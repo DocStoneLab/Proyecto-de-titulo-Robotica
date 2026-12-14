@@ -8,17 +8,21 @@
 // Pines Sensores
 const int trigPinFrente = 9;
 const int echoPinFrente = 8;
-const int linePinIzq    = A0;
-const int linePinCen    = A1;
-const int linePinDer    = A2;
+const int linePinS1     = A0; // Extremo Izquierdo
+const int linePinS2     = A1; // Izquierdo
+const int linePinS3     = A2; // Centro
+const int linePinS4     = A3; // Derecho
+const int linePinS5     = A4; // Extremo Derecho
 
 const unsigned long TIMEOUT_US = 6000; // ~100 cm de alcance maximo en ultrasonido
 
 // Variables de sensado
-int16_t distFrente     = 999;
-uint8_t lineaIzquierda = 0;
-uint8_t lineaCentro    = 0;
-uint8_t lineaDerecha   = 0;
+int16_t distFrente = 999;
+uint8_t lineaS1    = 0;
+uint8_t lineaS2    = 0;
+uint8_t lineaS3    = 0;
+uint8_t lineaS4    = 0;
+uint8_t lineaS5    = 0;
 
 // Lectura de distancia ultrasónica
 int16_t calcular_distancia(unsigned long duracion) {
@@ -41,9 +45,11 @@ void medir_distancias() {
 }
 
 void leer_entorno() {
-  lineaIzquierda = digitalRead(linePinIzq);
-  lineaCentro    = digitalRead(linePinCen);
-  lineaDerecha   = digitalRead(linePinDer);
+  lineaS1 = digitalRead(linePinS1);
+  lineaS2 = digitalRead(linePinS2);
+  lineaS3 = digitalRead(linePinS3);
+  lineaS4 = digitalRead(linePinS4);
+  lineaS5 = digitalRead(linePinS5);
 }
 
 // Envío de telemetría a Raspberry Pi cada 40 ms (25 Hz)
@@ -57,12 +63,14 @@ void actualizarSensoresYTelemetria() {
     medir_distancias();
     leer_entorno();
 
-    // Formato de telemetría: TLM:<distancia_cm>,<izq>,<cen>,<der>
+    // Formato de telemetría HW-871 (5 canales): TLM:<distancia_cm>,<s1>,<s2>,<s3>,<s4>,<s5>
     Serial.print(F("TLM:"));
-    Serial.print(distFrente);     Serial.print(',');
-    Serial.print(lineaIzquierda); Serial.print(',');
-    Serial.print(lineaCentro);    Serial.print(',');
-    Serial.println(lineaDerecha);
+    Serial.print(distFrente); Serial.print(',');
+    Serial.print(lineaS1);    Serial.print(',');
+    Serial.print(lineaS2);    Serial.print(',');
+    Serial.print(lineaS3);    Serial.print(',');
+    Serial.print(lineaS4);    Serial.print(',');
+    Serial.println(lineaS5);
   }
 }
 
@@ -72,11 +80,13 @@ void setup() {
   pinMode(trigPinFrente, OUTPUT);
   pinMode(echoPinFrente, INPUT);
   
-  pinMode(linePinIzq, INPUT);
-  pinMode(linePinCen, INPUT);
-  pinMode(linePinDer, INPUT);
+  pinMode(linePinS1, INPUT);
+  pinMode(linePinS2, INPUT);
+  pinMode(linePinS3, INPUT);
+  pinMode(linePinS4, INPUT);
+  pinMode(linePinS5, INPUT);
 
-  Serial.println(F("Arduino Sensores Iniciado (USB 115200 baud)."));
+  Serial.println(F("Arduino Sensores 5CH Iniciado (USB 115200 baud)."));
 }
 
 void loop() {
